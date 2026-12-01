@@ -54,7 +54,11 @@ def main() -> None:
             raise  # llm 안쪽의 의존성 누락은 숨기지 않는다
         print("llm 모듈이 아직 없어 모델 호출은 건너뜁니다(Task 4 이후 사용 가능).")
         return
-    client = ClaudeClient()
+    try:
+        client = ClaudeClient()
+    except LLMError as exc:  # 키 형식 오류 등
+        print(exc)
+        return
     for name, (system, user) in prompts.items():
         try:
             text, usage = client.generate_text(system, user)

@@ -586,3 +586,47 @@ def test_real_sockets_are_blocked():
         socket.create_connection(("api.anthropic.com", 443), timeout=1)
     with pytest.raises(OSError, match="금지"):
         socket.create_connection(("93.184.216.34", 80), timeout=1)
+
+
+# ---------- Fix round 2 ----------
+IMPOSSIBLE = [{"input_tokens": 10**7, "output_tokens": 1}, {"input_tokens": 10, "output_tokens": 10**6},
+              {"input_tokens": 10**400, "output_tokens": 1}, {"input_tokens": 10, "output_tokens": 0}]
+
+
+@pytest.mark.parametrize("usage", IMPOSSIBLE)
+def test_impossible_usage_settles_worst_case(usage, ledger, monkeypatch):
+    seen = worst_of(monkeypatch)
+    c, _ = client(msg(usage=usage), ledger=ledger)
+    with pytest.raises(LLMError, match="사용량"):
+        c.generate_text("s", "u")
+    assert ledger.total() == pytest.approx(seen[0])
+
+
+def test_zero_output_is_allowed_only_for_empty_answer(ledger):
+    c, _ = client(msg(content=[], usage={"input_tokens": 5, "output_tokens": 0}), ledger=ledger)
+    with pytest.raises(EmptyResponseError):
+        c.generate_text("s", "u")
+
+
+def test_stream_impossible_usage_settles_worst_case(ledger, monkeypatch):
+    seen = worst_of(monkeypatch)
+    events = stream_events()
+    events[-2]["usage"]["output_tokens"] = 10**6
+    c, _ = client(sse(*events), ledger=ledger)
+    with pytest.raises(LLMError, match="사용량"):
+        list(c.stream_text("s", "u"))
+    assert ledger.total() == pytest.approx(seen[0])
+    events = stream_events()
+    events[0]["message"]["usage"]["output_tokens"] = events[-2]["usage"]["output_tokens"] = 0
+    c, _ = client(sse(*events), ledger=ledger)
+    with pytest.raises(LLMError, match="사용량"):
+        list(c.stream_text("s", "u"))
+
+
+def test_anthropic_is_pinned_to_installed_version():
+    import tomllib
+    from pathlib import Path
+    root = Path(lc.__file__).parent.parent
+    deps = tomllib.loads((root / "pyproject.toml").read_text())["project"]["dependencies"]
+    locked = next(p["version"] for p in tomllib.loads((root / "uv.lock").read_text())["package"] if p["name"] == "anthropic")
+    assert f"anthropic=={locked}" in deps and locked == anthropic.__version__

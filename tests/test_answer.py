@@ -418,3 +418,108 @@ def test_keyless_mains_keep_existing_reports(tmp_path, monkeypatch, capsys):
         mod.main()
         assert out.read_text() == "정상본" and "미실행" in (tmp_path / "runs" / out.name).read_text()
     assert "덮어쓰지" in capsys.readouterr().out
+
+
+# ---------- Fix round 2 ----------
+def corpus_texts():
+    import search
+    return {c["chunk_id"]: c["text"] for c in search.load_chunks()}
+
+
+@pytest.mark.parametrize("cid,quote", [("c0075", "| 발치 | 무제한 | 무제한 | - |"), ("c0075", None), ("c0030", "파노라마 일반 | G9701"),
+                                       ("c0030", "| 파노라마 일반 | G9701 |")])
+def test_unique_full_table_row_is_citable(cid, quote):
+    texts = corpus_texts()
+    if quote is None:
+        quote = next(x for x in texts[cid].splitlines() if "발치" in x)
+    assert ans.quote_problem(quote, texts[cid], texts.values()) == ""
+    others = [k for k in texts if k != cid]
+    assert not any(ans.quote_in(quote, texts[k], texts.values()) for k in others)
+
+
+@pytest.mark.parametrize("quote", ["| 발치 |", "무제한 | 무제한", "| 무제한 | 무제한 | - |", "|------|------|", "--------", "보험금을 지급합니다",
+                                   "하지 않습니다.", "## 제2관 보험금의 지급", "연간 1회", "| - | - |", "무제한"])
+def test_partial_rows_headings_symbols_and_boilerplate_still_rejected(quote):
+    texts = corpus_texts()
+    assert not any(ans.quote_in(quote, t, texts.values()) for t in texts.values())
+
+
+def test_short_row_in_two_chunks_is_rejected():
+    a, b = "머리\n| 발치 | 무제한 | - |", "다른 표\n| 발치 | 무제한 | - |\n끝"
+    assert ans.quote_in("| 발치 | 무제한 | - |", a, [a]) and not ans.quote_in("| 발치 | 무제한 | - |", a, [a, b])
+
+
+def test_short_row_answer_is_not_held():
+    c = next(x for x in ans.search.load_chunks() if x["chunk_id"] == "c0075")
+    r, _ = run({"answer": "발치치료는 개수 제한이 없습니다 [1].", "citations": [cite(1, c["page"], c["clause"] or "", "| 발치 | 무제한 | 무제한 | - |")]},
+               [dict(c, score=3.0)])
+    assert not r["held"] and r["citations"][0]["verified"]
+
+
+def test_system_prompt_states_quote_rule():
+    assert f"{ans.MIN_QUOTE}자" in ans.SYSTEM and "행 전체" in ans.SYSTEM
+
+
+@pytest.mark.parametrize("text", ["." * 40000, "!" * 40000 + "x", "?!" * 20000 + "가", "p. " * 15000, "가. " * 15000, "1. " * 15000,
+                                  "[1]\n" * 10000, ".”" * 20000, ". [1]" * 8000, "\n" * 40000 + "x", " " * 40000 + "(7", "1," * 20000 + "x",
+                                  "p." + "9" * 40000, "제" + "9" * 40000, "[" * 40000, "." + " [1]" * 10000 + "가"])
+def test_text_checks_are_fast(text):
+    import time
+    t = time.perf_counter()
+    kept, _, _ = ans.keep_markers(text, {1})
+    ans.uncited(ans.sentences(kept) + ans.sentences(text))
+    ans.named_refs(text)
+    assert time.perf_counter() - t < 2.0
+    assert "".join(ans.sentences(text)) == text
+
+
+@pytest.mark.parametrize("ref", ["p." + "9" * 5000, "9" * 5000 + "쪽", "제" + "9" * 5000 + "조"])
+def test_huge_numbers_are_unknown_refs_not_errors(ref):
+    assert run({"answer": f"{ref}에 있습니다 [1].", "citations": [cite()]})[0]["held"]
+
+
+def test_page_with_leading_zero_matches():
+    assert not run({"answer": "p.044에 있습니다 [1].", "citations": [cite()]})[0]["removed"]
+
+
+def test_spaced_sub_clause_matches_header():
+    r, _ = run({"answer": "제2조 의2에 있습니다 [1].", "citations": [cite(clause="제2조의2")]}, [dict(CHUNKS[0], clause="제2조의2")])
+    assert not r["held"]
+    assert run({"answer": "제2조 의3에 있습니다 [1].", "citations": [cite(clause="제2조의2")]}, [dict(CHUNKS[0], clause="제2조의2")])[0]["held"]
+
+
+@pytest.mark.parametrize("mod", [answer_review, ev])
+def test_offline_run_keeps_existing_reports(mod, tmp_path, monkeypatch, capsys):
+    from llm.client import NetworkError
+    monkeypatch.setattr(answer_review, "RUNS", tmp_path / "runs")
+    # 청크가 없는 질문은 LLM 없이도 보류로 '성공'한다: 그것만으로 덮어쓰면 안 된다
+    monkeypatch.setattr(ans.search, "retrieve", lambda q, k: [] if "암 진단" in q else CHUNKS)
+
+    class Offline:
+        def generate_json(self, *a, **k):
+            raise NetworkError("네트워크 오류")
+    monkeypatch.setattr(ans, "ClaudeClient", Offline)
+    out = tmp_path / "r.html"
+    out.write_text("정상본")
+    monkeypatch.setattr(mod, "OUT", out)
+    mod.main()
+    assert out.read_text() == "정상본" and "덮어쓰지" in capsys.readouterr().out
+
+
+def test_report_is_written_when_some_items_ran():
+    ok = dict(result(), usage=Usage(10, 5))
+    good = {"result": ok, "error": "", "usage": ok["usage"]}
+    bad = {"result": None, "error": "오류: x", "usage": Usage()}
+    assert answer_review.worth_saving([good, bad]) and not answer_review.worth_saving([bad])
+    assert not answer_review.worth_saving([good, dict(bad, error="미실행: x")])
+    assert not answer_review.worth_saving([{"result": result(True), "error": "", "usage": Usage()}, bad])
+
+
+def test_eval_not_saved_when_every_judge_call_failed():
+    items = [{"id": "t", "question": "q", "in_policy": True, "pages": [44]}]
+
+    def bad_judge(_q, _r):
+        raise LLMError("끊김")
+    ok = dict(result(), usage=Usage(10, 5))
+    assert not ev.worth_saving(ev.run(items, lambda q, k: CHUNKS, lambda q: ok, bad_judge))
+    assert ev.worth_saving(ev.run(items, lambda q, k: CHUNKS, lambda q: ok, lambda q, r: (ev.Judgement(score=2, reason=""), Usage(1, 1))))

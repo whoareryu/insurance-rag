@@ -15,7 +15,7 @@ dependencies = [
     "numpy==2.4.6",
     "rank_bm25",
     "kiwipiepy",
-    "anthropic",
+    "anthropic==2.15.0",
     "fastapi",
     "uvicorn",
     "python-dotenv",

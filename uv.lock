@@ -1010,7 +1010,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic" },
+    { name = "anthropic", specifier = "==2.15.0" },
     { name = "chromadb", specifier = "==1.5.9" },
     { name = "docling" },
     { name = "fastapi" },

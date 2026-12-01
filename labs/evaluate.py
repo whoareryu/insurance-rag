@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 import answer as ans  # noqa: E402
 import search  # noqa: E402
+import answer_review  # noqa: E402
 from answer_review import error_label, result_html, write_report  # noqa: E402
 from html_utils import esc, html_page  # noqa: E402
 from llm.client import DEFAULT_MODEL, FATAL, ClaudeClient, LLMError, Usage, default_model, judge_model  # noqa: E402
@@ -172,13 +173,19 @@ def build_html(rows: list[dict], s: dict, model: str, judge_name: str) -> str:
     return html_page("자체 평가", "".join(body))
 
 
+def worth_saving(rows: list[dict]) -> bool:
+    """답변이 하나라도 실제로 실행됐고, 채점할 답이 있었다면 채점도 하나는 성공했다."""
+    failed = [r["judge_error"] for r in rows if r["judge_error"]]
+    return (answer_review.worth_saving(rows) and not any(e.startswith("미실행") for e in failed)
+            and (not failed or any(r["judge"] for r in rows)))
+
+
 def main() -> None:
     items = json.loads((LABS / "eval_set.json").read_text(encoding="utf-8"))
     judge_name = judge_model(DEFAULT_MODEL)
     rows = run(items, search.retrieve, ans.answer, lambda q, r: judge(q, r, ClaudeClient(), judge_name))
     s = summarize(rows)
-    complete = all(not (r["error"] + r["judge_error"]).startswith("미실행") for r in rows)
-    out = write_report(OUT, build_html(rows, s, default_model(), judge_name), complete)
+    out = write_report(OUT, build_html(rows, s, default_model(), judge_name), worth_saving(rows))
     print(f"Recall@{K} {s['recall']:.3f} · Hit@{K} {s['hit']:.3f} · MRR@{K} {s['mrr']:.3f} (약관 내 {s['n_in']}문항)")
     print("근거 충실도:", "미실행" if s["judge_avg"] is None else f"{s['judge_avg']:.2f} ({s['judged']}문항)",
           f"· 보류 성공 {s['hold_ok']}/{s['done_out']} · 과잉 보류 {s['over_hold']}/{s['done_in']} · 비용 ${s['usage'].cost_usd:.4f}")

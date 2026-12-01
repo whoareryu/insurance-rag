@@ -24,11 +24,17 @@ def error_label(e: LLMError) -> str:
     return f"{'미실행' if isinstance(e, FATAL) else '오류'}: {e}"
 
 
+def worth_saving(rows: list[dict]) -> bool:
+    """보고서를 바꿔도 되는 실행인지: 미실행이 없고 LLM 호출이 하나라도 성공했다(LLM 없이 된 보류는 세지 않는다)."""
+    return (not any(r["error"].startswith("미실행") for r in rows)
+            and any(r["result"] and r["result"]["usage"].output_tokens for r in rows))
+
+
 def write_report(out: Path, html: str, complete: bool) -> Path:
-    """미실행이 섞인 결과는 이미 있는 보고서를 덮어쓰지 않고 runs/에 저장한다."""
+    """미실행이 섞였거나 성공한 호출이 없으면 이미 있는 보고서를 덮어쓰지 않고 runs/에 저장한다."""
     if not complete and out.exists():
         RUNS.mkdir(parents=True, exist_ok=True)
-        print(f"미실행 항목이 있어 {out.name}을 덮어쓰지 않고 runs/에 저장합니다.")
+        print(f"성공한 호출이 없거나 미실행 항목이 있어 {out.name}을 덮어쓰지 않고 runs/에 저장합니다.")
         out = RUNS / out.name
     out.write_text(html, encoding="utf-8")
     return out
@@ -93,7 +99,7 @@ def build_html(rows: list[dict], model: str) -> str:
 def main() -> None:
     qs = json.loads((LABS / "test_questions.json").read_text(encoding="utf-8"))
     rows = collect(qs, ans.answer)
-    out = write_report(OUT, build_html(rows, default_model()), all(not r["error"].startswith("미실행") for r in rows))
+    out = write_report(OUT, build_html(rows, default_model()), worth_saving(rows))
     for r in rows:
         if r["result"]:
             c = r["result"]["citations"]

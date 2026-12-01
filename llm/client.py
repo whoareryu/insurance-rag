@@ -82,14 +82,17 @@ def cost_of(model: str, input_tokens: int, output_tokens: int, cache_read: int, 
     return (input_tokens * p_in + output_tokens * p_out + cache_read * p_read + cache_write * p_write) / 1e6
 
 
-def _usage(model: str, raw, started: float) -> Usage:
-    """응답 사용량. 빠졌거나 음수·정수가 아니면 믿을 수 없으므로 오류(최악 비용으로 정산된다)."""
+def _usage(model: str, message: Message, started: float, worst: float) -> Usage:
+    """응답 사용량. 빠졌거나 음수·정수가 아니거나 있을 수 없는 값이면 오류(최악 비용으로 정산된다)."""
+    raw = message.usage
     n = [getattr(raw, "input_tokens", None), getattr(raw, "output_tokens", None)]
     n += [0 if v is None else v for v in (getattr(raw, "cache_read_input_tokens", None),
                                           getattr(raw, "cache_creation_input_tokens", None))]
-    if any(type(v) is not int or v < 0 for v in n):
+    ok = all(type(v) is int and 0 <= v < 10**9 for v in n)  # 상한: 아주 큰 정수의 실수 변환 오류 방지
+    cost = cost_of(model, *n) if ok else 0.0
+    if not ok or cost > worst or (message.content and n[1] == 0):
         raise InvalidResponseError("Claude 응답의 사용량 정보가 올바르지 않아 답변을 쓰지 않았습니다. 다시 실행하세요.")
-    return Usage(*n, latency_ms=int((time.perf_counter() - started) * 1000), cost_usd=cost_of(model, *n))
+    return Usage(*n, latency_ms=int((time.perf_counter() - started) * 1000), cost_usd=cost)
 
 
 # ---------- 도구 ----------
@@ -274,7 +277,7 @@ class ClaudeClient:
         error: LLMError | None = None
         try:
             message = sdk.messages.create(**params)
-            usage = _usage(params["model"], message.usage, attempts.started)
+            usage = _usage(params["model"], message, attempts.started, attempts.worst)
             if not isinstance(message.content, list):
                 raise InvalidResponseError("Claude 응답에 본문이 없습니다. 다시 실행하세요.")
         except Exception as exc:
@@ -369,7 +372,7 @@ class ClaudeClient:
             with sdk.messages.stream(**params) as stream:
                 yield from stream.text_stream
                 message = stream.get_final_message()
-            usage = _usage(params["model"], message.usage, attempts.started)
+            usage = _usage(params["model"], message, attempts.started, attempts.worst)
             if message.stop_reason is None:
                 raise NetworkError("답변이 중간에 끊겼습니다. 다시 실행하세요.")
         except Exception as exc:

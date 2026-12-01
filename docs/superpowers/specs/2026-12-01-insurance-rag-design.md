@@ -26,7 +26,7 @@
 - passage는 원문 그대로 500자 이하. 특약명·관·조 제목은 색인용 텍스트에만 덧붙인다(제출 passage 밖).
 - 답변 모델과 실습 7 채점은 강의대로 `claude-sonnet-5-5`. 챗봇 평가 채점은 `claude-opus-5-5`(자기 채점 편향을 줄이려고 분리). `.env`의 `CLAUDE_MODEL`/`CLAUDE_JUDGE_MODEL`로 변경.
 - 유료 호출은 usage로 비용을 누적 계산하고, 실행 1회 $2·구현 전체 $5를 넘기면 멈춘다.
-- 챗봇: FastAPI + SQLite + 빌드 없는 HTML/JS, SSE 스트리밍. 고객 계약은 가상 데이터.
+- 챗봇: FastAPI + SQLite + 빌드 없는 HTML/JS, SSE 스트리밍. 고객 계약은 가상 데이터. 코드 구조는 헥사고날(domain/app/adapter/dependencies, 의존 방향 테스트) — 사용자가 2026-12-01에 챗봇에만 적용하기로 결정. tune에서 코드 구조 자체의 정확도 영향은 0/70이었고 유지보수 목적이다.
 - 기술 선택은 `docs/decisions.md`에 ADR(기준·대안·트레이드오프·면접용 한 줄)로 남긴다.
 
 ## 챗봇 동작 (한 턴 8단계)

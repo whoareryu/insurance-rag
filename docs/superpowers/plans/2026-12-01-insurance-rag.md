@@ -94,9 +94,29 @@
 - [ ] Step 2: 구현. 프롬프트는 고정 system+few-shot을 앞에, # Task/# 근거/# 대화 상태/# Output format 구역, 중요한 근거는 질문 가까이. 검증 전의 답변 토큰은 흘리지 않고, 검증이 끝난 답변을 token 이벤트로 보낸다(단계 이벤트는 즉시). 가상 계약 3건(가입일·특약·"가상 데이터" 표시). SQLite 경로는 `data/chatbot.sqlite3`.
 - [ ] Step 3: 테스트·커밋.
 
+#### 구조 개정 (사용자 결정 2026-12-01: 챗봇에만 헥사고날 적용. 위 Files 목록보다 이 절이 우선)
+출처 규칙은 `~/Documents/dummy/backend/CLAUDE.md`, `~/Documents/dummy/backend/apps/CLAUDE.md`, 검사 예는 `~/Documents/dummy/backend/tests/architecture/test_layers.py`(읽기 전용). labs/, policyrag/, contest/, llm/은 바꾸지 않는다. `chatbot/` 자체가 BC 하나다.
+
+| 위치 | 내용 | import할 수 있는 것 |
+|---|---|---|
+| `chatbot/domain/` | `entities.py`(Session 루트·Turn: 상태는 자기 메서드로만 변경), `value_objects.py`(불변: Citation, Condition, Intent, AnswerStatus, EvidenceScore, SourceChunk), `errors.py`, `citations.py`(quote·쪽 원문 대조와 무효 인용 제거: 순수 함수) | 표준 라이브러리, 자기 domain |
+| `chatbot/app/` | `dtos/`(유스케이스 입출력, pydantic), `ports/input/`(RunTurn, SummarizeSession, SessionQuery), `ports/output/`(LlmPort, PolicySearchPort, ContractRepository, SessionRepository), `prompts.py`, `use_cases/` | 표준 라이브러리, pydantic, 자기 domain·app. `ports`는 `use_cases`를 모른다 |
+| `chatbot/adapter/inbound/` | `api/v1/`(라우터·SSE), `api/schemas/`, `mappers/` | fastapi 등 외부(DB 제외), 자기 `ports/input`·`dtos`·`dependencies`·`domain/errors.py` |
+| `chatbot/adapter/outbound/` | `llm/`(llm.client 사용), `search/`(policyrag 사용), `repositories/`(SQLite, 계약 JSON), `row_mappers/` | 외부(웹 프레임워크 제외), llm, policyrag, 자기 `ports/output`·`dtos`·`domain`, core |
+| `chatbot/dependencies/` | 구현을 port에 연결. 반환 타입은 `ports/input` | 자기 BC 전체(inbound 제외), core |
+| `chatbot/core/settings.py` | .env·환경 변수를 읽는 유일한 지점 | 외부. domain/app/adapter는 모른다 |
+| `chatbot/main.py` | FastAPI 앱 생성, 라우터 등록, 정적 파일 | inbound, dependencies, core |
+
+- port는 ABC+`@abstractmethod`, 유스케이스는 port를 생성자로 받는다. schema↔dto는 `mappers`, entity↔행은 `row_mappers`, entity↔dto는 유스케이스. 도메인 오류를 HTTP로 바꾸는 일은 inbound만.
+- 8단계 파이프라인은 단계별 작은 함수/협력 객체로 나누되 port 밖 추상화는 두지 않는다. 트랜잭션: 턴 저장은 성공했을 때만 repository가 원자적으로 쓴다(오류면 저장 안 함).
+- LlmPort는 유스케이스가 쓰는 만큼만: 구조화 생성, 도구 루프, 텍스트 생성(+usage). llm.client의 예외는 outbound에서 도메인/앱 오류로 바꾼다.
+- dummy에서 가져오지 않는 것: PostgreSQL/alembic/SQLAlchemy(SQLite 유지), Next.js(빌드 없는 HTML/JS 유지), 다중 BC `apps/`, 스타 문서·knowledge·loop. ORM이 없으므로 `orm_mappers` 대신 `row_mappers`.
+- 공개 인터페이스 변경: `RunTurn.execute(session_id, question, contract_id) -> Iterator[Event]`(이벤트 형식과 API 경로·응답은 원래 브리프 그대로), 조립은 `dependencies`.
+- 테스트 추가: `tests/test_chatbot_layers.py`(AST로 위 표의 의존 방향 검사 + 위반 예시에서 실제로 실패하는 자기 검사 + 필수 폴더 존재 + 환경 변수 직접 읽기 금지). fake는 output port 위치에서만 쓴다.
+
 ### Task 7: 챗봇 UI·평가·문서
 **Files:** Create `chatbot/static/index.html`, `chatbot/static/app.js`, `chatbot/static/style.css`, `chatbot/eval/scenarios.json`, `chatbot/eval/run_eval.py`, `chatbot/eval/history.csv`, `docs/decisions.md`, `docs/architecture.md`, `docs/prompts.md`, `README.md`, `tests/test_chatbot_eval.py`
-**Interfaces — Consumes:** Task 6 API.
+**Interfaces — Consumes:** Task 6 API. 구조는 Task 6의 "구조 개정"(헥사고날)을 따른다.
 
 - [ ] Step 1: UI: 좌측 계약·세션, 가운데 대화(단계 진행, 상태 배지, 조건 대조표, 고객 안내 멘트), 우측 근거 원문(쪽·조항·quote 하이라이트), 상담 요약 버튼, usage/cache 표시, 키 없음 배너. 모든 텍스트는 textContent로 렌더(innerHTML에 동적 값 금지). 키보드 조작, 900px 이하 단일 열.
 - [ ] Step 2: scenarios.json: 멀티턴 8개(각 3턴 이상; 보장·면책·특약 구분·되묻기·약관 외·지시문 주입 포함; 기대 조항/상태). run_eval.py: 검색 적중, 상태 일치, 인용 유효율, judge 0·1·2, 지연·토큰·캐시 비율 → `chatbot/eval/report.html` + history.csv. 채점 집계 함수 단위 테스트.

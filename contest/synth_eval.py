@@ -6,6 +6,8 @@
 
 채택 규칙(실험 전에 정함): valid 구간 하한 > 0 이고 tune 구간 상한 >= 0(유의하게 나빠지지 않음)일 때만 채택한다.
 더 단순해지는 변경(--simpler)은 valid·tune 구간 상한 >= 0이면 채택한다. tune·valid는 선택에 쓰므로 최종 성능 추정값이 아니다.
+주의: 이 규칙을 그대로 적용하면 run41·run42(더 단순)가 통과해 run42가 뽑힌다. 최종 run32는 holdout 측정 전에
+사람이 정한 것(수동 덮어쓰기)이며 이 규칙에서 나온 결과가 아니다. 자세한 것은 contest/RUNS.md.
 """
 import argparse
 import json

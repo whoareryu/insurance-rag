@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# contest data: rules forbid sharing the evaluation set
+data/
+contest/policy.pdf
+contest/*template*.json
+contest/*submission*.json
+contest/submit_check.html
+chroma_db/
+runs/
+*.sqlite3

@@ -49,7 +49,9 @@ def main() -> None:
         return
     try:
         from llm.client import ClaudeClient, LLMError  # Task 4에서 추가됨
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("llm", "llm.client"):
+            raise  # llm 안쪽의 의존성 누락은 숨기지 않는다
         print("llm 모듈이 아직 없어 모델 호출은 건너뜁니다(Task 4 이후 사용 가능).")
         return
     client = ClaudeClient()

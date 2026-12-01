@@ -11,7 +11,7 @@ from pathlib import Path
 import pymupdf
 
 sys.path.insert(0, str(Path(__file__).parent))
-from chunking import CLAUSE_RE, clause_sections, fixed_chunks, recursive_chunks  # noqa: E402
+from chunking import CLAUSE_RE, clean_markdown, clause_sections, fixed_chunks, recursive_chunks  # noqa: E402
 from html_utils import esc, html_page, page_image_uri  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,10 +35,15 @@ def convert_pages(doc: pymupdf.Document) -> dict[int, str]:
         tmp = Path(tempfile.mkdtemp(prefix="mkchunks_"))
         for p in pages:
             one = single_page_pdf(doc, p - 1, tmp / f"p{p:03d}.pdf")
-            md = conv.convert(one).document.export_to_markdown()
+            md = clean_markdown(conv.convert(one).document.export_to_markdown())
             (MD_DIR / f"p{p:03d}.md").write_text(md, encoding="utf-8")
             print(f"p{p:03d}: {len(md)}자")
-    return {p: (MD_DIR / f"p{p:03d}.md").read_text(encoding="utf-8") for p in pages}
+    out = {}
+    for p in pages:  # 이전 실행의 md도 같은 규칙으로 정리(멱등)해 md와 청크가 항상 일치
+        path = MD_DIR / f"p{p:03d}.md"
+        out[p] = clean_markdown(path.read_text(encoding="utf-8"))
+        path.write_text(out[p], encoding="utf-8")
+    return out
 
 
 def section_for_page(toc: list, page: int) -> str:
@@ -81,14 +86,15 @@ def clause_at(text: str, offset: int) -> str | None:
 
 
 def locate(text: str, pieces: list[str]) -> list[int]:
-    """각 조각이 text에서 시작하는 위치(순서대로 탐색)."""
+    """각 조각이 text에서 시작하는 위치. 커서를 (이전 시작+1)부터 앞으로만 움직여
+    오버랩·중복 문장에서도 순서대로 맞추고, 못 찾으면 ValueError."""
     offsets, cur = [], 0
     for piece in pieces:
         pos = text.find(piece, cur)
         if pos < 0:
-            pos = text.find(piece)
-        offsets.append(max(pos, 0))
-        cur = max(pos, 0) + 1
+            raise ValueError(f"조각을 원문에서 찾지 못함: {piece[:30]!r}")
+        offsets.append(pos)
+        cur = pos + 1
     return offsets
 
 
@@ -117,9 +123,9 @@ def three_ways(pt: PageText, toc: list, page_text: str, base: int) -> dict[str, 
     out["재귀 분할(200/40)"] = annotate(pt, toc, rc, [base + o for o in locate(page_text, rc)])
     cl_pieces, cl_offsets, pos = [], [], 0
     for _name, sec in clause_sections(page_text):
-        for sub in recursive_chunks(sec, SIZE, OVERLAP):
-            cl_pieces.append(sub)
-            cl_offsets.append(base + pos + max(sec.find(sub), 0))
+        subs = recursive_chunks(sec, SIZE, OVERLAP)
+        cl_pieces += subs
+        cl_offsets += [base + pos + o for o in locate(sec, subs)]
         pos += len(sec)
     out["조항 단위 → 조 안 200/40"] = annotate(pt, toc, cl_pieces, cl_offsets)
     assert full[base:base + len(page_text)] == page_text
@@ -131,7 +137,7 @@ def build_all(pt: PageText, toc: list) -> list[dict]:
     rows, pos = [], 0
     for name, sec in clause_sections(pt.text):
         pieces = recursive_chunks(sec, SIZE, OVERLAP)
-        offsets = [pos + max(sec.find(p), 0) for p in pieces]
+        offsets = [pos + o for o in locate(sec, pieces)]
         for r in annotate(pt, toc, pieces, offsets):
             # 조 단위로 잘랐으므로 조각이 속한 조를 그대로 쓴다. 조 앞 텍스트(None)는 이전 쪽에서 이어진 조.
             r["clause"] = name if name else r["clause"]

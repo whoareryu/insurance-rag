@@ -1,18 +1,31 @@
 """청킹 함수 모음: 고정 길이, 재귀 분할, 조항(조) 단위 분할."""
+import html
 import re
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# 줄 맨 앞(Markdown '#', '**', 목록 기호 허용)의 "제n조" 또는 "제n조의m".
-# 뒤에는 공백·괄호·'*'·줄끝만 허용하여 "제2조의5에서 정한" 같은 문장 중간 참조를 거른다.
-# "제2조 및 제3조" 처럼 이어지는 참조는 "및/또는"으로 거른다.
+# 줄 맨 앞(Markdown '#', '**' 허용)의 "제n조" 또는 "제n조의m". 목록 기호('- ')가 붙은 줄은 본문 참조로 본다.
+# 번호 바로 뒤에는 공백·괄호·'*'·줄끝만 허용한다("제2조의5에서 정한" 같은 문장 중간 참조 제외).
+# 제목 뒤 괄호 "(의료기관)" 다음에 조사(에서/에/의/를/을/은/는/로/…)나 쉼표가 붙으면 참조 문장이므로 제외한다.
+# 공백을 두고 "및/또는/에 따라…"가 이어지는 경우도 참조로 본다.
+_PARTICLE = r"(?:에서|에게|에는|에도|에|의|를|을|은|는|이|가|과|와|로|으로|도|만|부터|까지|,|，)"
 CLAUSE_RE = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]*|>[ \t]*|[-*][ \t]+)?\**[ \t]*"
+    r"^[ \t]*(?:#{1,6}[ \t]*)?\**[ \t]*"
     r"(제\d+조(?:의\d+)?)"
     r"(?=\**(?:[ \t]*$|[ \t(\[“\"'*]))"
-    r"(?![ \t]*(?:및|또는)[ \t])",
+    r"(?![ \t]*(?:및|또는|에 따라|에 의하여|에 의해)[ \t])"
+    r"(?!\**[ \t]*[(（\[][^)）\]\n]*[)）\]]\**" + _PARTICLE + r")",
     re.MULTILINE,
 )
+
+_IMAGE_RE = re.compile(r"^[ \t]*<!--\s*image\s*-->[ \t]*\n?", re.MULTILINE)
+
+
+def clean_markdown(md: str) -> str:
+    """Docling 출력 정리: 이미지 표지(<!-- image -->) 제거, HTML 엔티티 복원(&lt; -> <)."""
+    md = _IMAGE_RE.sub("", md)
+    md = html.unescape(md)
+    return re.sub(r"\n{3,}", "\n\n", md).strip("\n") + "\n"
 
 
 def fixed_chunks(text: str, size: int = 200, overlap: int = 40) -> list[str]:

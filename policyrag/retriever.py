@@ -45,7 +45,9 @@ class RetrieverConfig:
 
     @classmethod
     def default(cls) -> "RetrieverConfig":
-        return cls()
+        """확정 구성(runs.csv run32). 학습한 가중치는 쓰지 않는다."""
+        return cls(corpus="clause", max_chars=200, overlap=0, window=500, embed_model=index.BGE_M3, hybrid=True,
+                   rerank=True, pool=50, fp16=True, skip_contained=True)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)

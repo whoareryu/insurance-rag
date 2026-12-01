@@ -85,16 +85,17 @@ def clause_at(text: str, offset: int) -> str | None:
     return last
 
 
-def locate(text: str, pieces: list[str]) -> list[int]:
-    """각 조각이 text에서 시작하는 위치. 커서를 (이전 시작+1)부터 앞으로만 움직여
-    오버랩·중복 문장에서도 순서대로 맞추고, 못 찾으면 ValueError."""
+def locate(text: str, pieces: list[str], overlap: int = 0) -> list[int]:
+    """각 조각이 text에서 시작하는 위치. 다음 조각의 시작은 (이전 끝 - overlap)과
+    (이전 시작+1) 중 큰 값 이상이므로 거기서부터 찾는다(splitter의 strip은 하한을 느슨하게만 하므로 안전).
+    중복 문장이 앞쪽 오버랩 안에서 잘못 매칭되는 것을 막고, 못 찾으면 ValueError."""
     offsets, cur = [], 0
     for piece in pieces:
         pos = text.find(piece, cur)
         if pos < 0:
             raise ValueError(f"조각을 원문에서 찾지 못함: {piece[:30]!r}")
         offsets.append(pos)
-        cur = pos + 1
+        cur = max(pos + 1, pos + len(piece) - overlap)
     return offsets
 
 
@@ -120,12 +121,12 @@ def three_ways(pt: PageText, toc: list, page_text: str, base: int) -> dict[str, 
     step = SIZE - OVERLAP
     out["고정 길이(200/40)"] = annotate(pt, toc, fx, [base + i * step for i in range(len(fx))])
     rc = recursive_chunks(page_text, SIZE, OVERLAP)
-    out["재귀 분할(200/40)"] = annotate(pt, toc, rc, [base + o for o in locate(page_text, rc)])
+    out["재귀 분할(200/40)"] = annotate(pt, toc, rc, [base + o for o in locate(page_text, rc, OVERLAP)])
     cl_pieces, cl_offsets, pos = [], [], 0
     for _name, sec in clause_sections(page_text):
         subs = recursive_chunks(sec, SIZE, OVERLAP)
         cl_pieces += subs
-        cl_offsets += [base + pos + o for o in locate(sec, subs)]
+        cl_offsets += [base + pos + o for o in locate(sec, subs, OVERLAP)]
         pos += len(sec)
     out["조항 단위 → 조 안 200/40"] = annotate(pt, toc, cl_pieces, cl_offsets)
     assert full[base:base + len(page_text)] == page_text
@@ -137,7 +138,7 @@ def build_all(pt: PageText, toc: list) -> list[dict]:
     rows, pos = [], 0
     for name, sec in clause_sections(pt.text):
         pieces = recursive_chunks(sec, SIZE, OVERLAP)
-        offsets = [pos + o for o in locate(sec, pieces)]
+        offsets = [pos + o for o in locate(sec, pieces, OVERLAP)]
         for r in annotate(pt, toc, pieces, offsets):
             # 조 단위로 잘랐으므로 조각이 속한 조를 그대로 쓴다. 조 앞 텍스트(None)는 이전 쪽에서 이어진 조.
             r["clause"] = name if name else r["clause"]

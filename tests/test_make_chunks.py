@@ -41,3 +41,11 @@ def test_locate_uses_cursor_for_duplicates_and_raises_when_missing():
     assert locate(text, ["AAAA", "BBBB", "AAAA", "BBBB"]) == [0, 5, 10, 15]
     with pytest.raises(ValueError):
         locate(text, ["AAAA", "ZZZZ"])
+
+
+def test_locate_skips_earlier_duplicate_inside_previous_piece():
+    # 두 번째 조각 "abab"은 첫 조각 안(2번)에도 있지만, 오버랩 2를 감안한 실제 시작은 4
+    text = "abababab"
+    assert locate(text, ["ababab", "abab"], overlap=2) == [0, 4]
+    # 앞뒤 공백이 strip된 조각이어도 하한이 깨지지 않는다
+    assert locate("xx ab ab ab yy", ["xx ab ab", "ab ab yy"], overlap=3) == [0, 6]

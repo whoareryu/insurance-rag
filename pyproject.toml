@@ -28,6 +28,9 @@ dependencies = [
 [tool.pytest.ini_options]
 pythonpath = ["labs", "."]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:builtin type .*has no __module__ attribute:DeprecationWarning",
+]
 
 [tool.uv]
 package = false

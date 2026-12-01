@@ -13,3 +13,4 @@ contest/submit_check.html
 chroma_db/
 runs/
 *.sqlite3
+contest/out/

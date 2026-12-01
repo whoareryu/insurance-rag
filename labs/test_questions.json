@@ -1,0 +1,12 @@
+[
+  {"id": "t01", "question": "파노라마 촬영 보험금은 연간 몇 회까지 지급되나요?", "in_policy": true},
+  {"id": "t02", "question": "파노라마 촬영 급여 인정 기준이 폐지되거나 변경되면 어떻게 판단하나요?", "in_policy": true},
+  {"id": "t03", "question": "계약일부터 2년 미만이면 크라운치료는 연간 몇 개까지 보장되나요?", "in_policy": true},
+  {"id": "t04", "question": "의치보철 준비를 위해 치아를 뽑는 경우도 발치치료로 보나요?", "in_policy": true},
+  {"id": "t05", "question": "스케일링 치료보험금은 어떤 경우에 받을 수 있나요?", "in_policy": true},
+  {"id": "t06", "question": "장해지급률이 180일 이내에 확정되지 않으면 어떻게 하나요?", "in_policy": true},
+  {"id": "t07", "question": "충전치료 보험금 지급사유가 계약 1년 미만에 생기면 감액되나요?", "in_policy": true},
+  {"id": "t08", "question": "보험료를 연체해 해지된 계약을 다시 되살리는 것을 무엇이라고 하나요?", "in_policy": true},
+  {"id": "t09", "question": "자동차 사고로 차량이 파손되면 수리비를 얼마까지 보상받나요?", "in_policy": false},
+  {"id": "t10", "question": "암 진단을 받으면 진단비로 얼마를 받을 수 있나요?", "in_policy": false}
+]

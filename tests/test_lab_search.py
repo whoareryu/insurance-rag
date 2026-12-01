@@ -1,0 +1,106 @@
+"""실습 3·4·5 검색 테스트. 순수 함수는 모델 없이, 반환 키·동작은 캐시된 실제 모델로 확인한다."""
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+import search
+
+LABS = Path(__file__).resolve().parent.parent / "labs"
+KEYS = {"chunk_id", "page", "clause", "text", "score"}
+
+
+def test_rrf_order_and_score():
+    out = search.rrf([["A", "B", "C"], ["B", "C", "A"]])
+    assert [cid for cid, _ in out] == ["B", "A", "C"]
+    assert math.isclose(dict(out)["B"], 1 / 62 + 1 / 61)
+
+
+def test_rrf_single_side_and_empty():
+    assert search.rrf([["X", "Y"], []]) == [("X", 1 / 61), ("Y", 1 / 62)]
+    assert search.rrf([]) == []
+
+
+def test_tokenize_drops_particles_and_endings():
+    toks = search.tokenize("보험금을 지급하지 않는 경우에는 파노라마 촬영을 받았을 때")
+    assert {"보험금", "지급", "경우", "파노라마", "촬영"} <= set(toks)
+    for bad in ("을", "는", "에", "지", "었", "을 ", "하"):
+        assert bad not in toks
+    assert search.tokenize("") == []
+
+
+def test_blank_query_returns_empty_without_models():
+    for fn in (search.vector_search, search.bm25_search, search.hybrid_search, search.retrieve):
+        assert fn("") == []
+        assert fn("   \n") == []
+
+
+def test_k_nonpositive_returns_empty():
+    assert search.bm25_search("파노라마 촬영", 0) == []
+
+
+def test_chunks_have_null_clause_handled():
+    rows = search.load_chunks()
+    assert len(rows) == 83 and any(r["clause"] is None for r in rows)
+
+
+@pytest.fixture(scope="module")
+def db_ready():
+    import build_db
+    if not build_db.db_matches_chunks():
+        build_db.build()
+
+
+def test_bm25_hits_are_real_matches():
+    hits = search.bm25_search("파노라마 촬영 연간 한도", 5)
+    assert hits and all(set(h) == KEYS for h in hits)
+    assert all(h["score"] > 0 for h in hits)
+    assert any("파노라마" in h["text"] for h in hits)
+    assert search.bm25_search("qwertyzzz", 5) == []  # 점수 0인 결과는 매칭이 아님
+
+
+def test_vector_search_keys_and_behavior(db_ready):
+    hits = search.vector_search("파노라마 촬영 보험금은 연간 몇 회 지급되나요?", 5)
+    assert len(hits) == 5 and all(set(h) == KEYS for h in hits)
+    scores = [h["score"] for h in hits]
+    assert scores == sorted(scores, reverse=True) and all(-1 <= s <= 1 for s in scores)
+    assert any("파노라마" in h["text"] for h in hits)
+    assert all(h["clause"] is None or isinstance(h["clause"], str) for h in hits)
+
+
+def test_hybrid_and_retrieve(db_ready):
+    q = "파노라마 촬영 보험금은 연간 몇 회 지급되나요?"
+    hy = search.hybrid_search(q, 5)
+    assert len(hy) == 5 and all(set(h) == KEYS for h in hy)
+    assert len({h["chunk_id"] for h in hy}) == 5
+    rr = search.retrieve(q)
+    assert len(rr) == 5 and all(set(h) == KEYS for h in rr)
+    scores = [h["score"] for h in rr]
+    assert scores == sorted(scores, reverse=True)
+    assert any("파노라마" in h["text"] for h in rr[:2])
+
+
+def test_questions_file():
+    qs = json.loads((LABS / "test_questions.json").read_text(encoding="utf-8"))
+    assert len(qs) == 10 and sum(not q["in_policy"] for q in qs) == 2
+    assert all(set(q) == {"id", "question", "in_policy"} for q in qs)
+    assert any("파노라마" in q["question"] and "촬영" in q["question"] for q in qs)
+
+
+def test_compare_helpers_escape_and_share_colors():
+    import hybrid_compare
+    import rerank_compare
+
+    evil = {"chunk_id": "c1", "page": 1, "clause": "<b>x</b>", "text": "<script>alert(1)</script>", "score": 1.0}
+    other = dict(evil, chunk_id="c2")
+    colors = hybrid_compare.colors_for([[evil, other], [evil]])
+    assert set(colors) == {"c1"}  # 두 열에 나온 청크만 같은 색
+    html1 = hybrid_compare.render_col("t", [evil, other], colors, {"c2"}, "u")
+    html2 = rerank_compare.hits_col("t", [evil], "u", ["c1"])
+    for h in (html1, html2):
+        assert "<script>" not in h and "<b>x</b>" not in h and "&lt;script&gt;" in h
+    assert "BM25 전용" in html1 and html1.count("background:") == 1
+    assert "↑1" in rerank_compare.rank_change(["a", "b"], "b", 1)
+    assert "↓1" in rerank_compare.rank_change(["a", "b"], "a", 2)
+    assert "신규" in rerank_compare.rank_change(["a"], "z", 1)

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>약관 검색 데모</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--mut:#78716c;--bd:#d6d3d1;--card:#fff;--acc:#2563eb;--hl:#fef3c7}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#f5f5f4;--mut:#a8a29e;--bd:#44403c;--card:#292524;--acc:#60a5fa;--hl:#422006}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+h1{font-size:20px;margin:0 0 8px}h2{font-size:15px;margin:0 0 6px}
+.bar{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+button,input{font:inherit;padding:4px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}
+#q{flex:1;min-width:220px}#k{width:64px}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+.col{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px;min-width:0}
+.chunk{border:1px solid var(--bd);border-radius:6px;padding:6px;margin:6px 0}
+.chunk.dim{opacity:.35}
+.chunk pre{white-space:pre-wrap;word-break:break-all;margin:4px 0 0;font:12px/1.5 ui-monospace,Menlo,monospace}
+.meta{color:var(--mut);font-size:12px}
+.tag{display:inline-block;background:var(--hl);border-radius:4px;padding:0 6px;margin-right:4px;font-size:11px}
+#all{max-height:75vh;overflow:auto}
+@media (max-width:900px){.layout{grid-template-columns:1fr}}
+</style></head><body>
+<h1>약관 검색 데모</h1>
+<div class="bar"><input id="q" placeholder="질문을 입력하세요" maxlength="200"><button id="go">검색</button></div>
+<div class="bar"><label>Top-k <input id="k" type="number" min="1" max="20" value="5"></label>
+<label>임계값 <input id="th" type="range" min="0" max="1" step="0.01" value="0"> <span id="thv">0.00</span></label></div>
+<div class="bar" id="qs"></div>
+<div class="layout">
+  <div class="col"><h2>검색 결과</h2><div id="status" class="meta"></div><div id="res"></div></div>
+  <div class="col"><h2>전체 청크 <span id="cnt" class="meta"></span></h2><div id="all"></div></div>
+</div>
+<script>
+"use strict";
+// 모든 동적 문자열은 textContent로만 넣는다(HTML로 해석되지 않음).
+const $ = id => document.getElementById(id);
+let hits = [];
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function chunkBox(c, head) {
+  const box = el("div", "chunk");
+  const m = el("div", "meta");
+  if (head) m.appendChild(el("span", "tag", head));
+  m.appendChild(document.createTextNode(`${c.chunk_id} · ${c.page}쪽 · ${c.clause || "조항 없음"}`));
+  box.appendChild(m);
+  box.appendChild(el("pre", "", c.text));
+  return box;
+}
+function render() {
+  const th = parseFloat($("th").value);
+  $("thv").textContent = th.toFixed(2);
+  const res = $("res");
+  res.replaceChildren();
+  if (!hits.length) return;
+  const passing = hits.filter(h => h.score >= th).length;
+  if (passing === 0) {
+    res.appendChild(el("div", "meta", "결과 없음 (모든 결과가 임계값 미만)"));
+  }
+  hits.forEach((h, i) => {
+    const box = chunkBox(h, `${i + 1}위 · 유사도 ${h.score.toFixed(3)}`);
+    if (h.score < th) box.classList.add("dim");
+    res.appendChild(box);
+  });
+}
+async function getJson(url) {
+  const r = await fetch(url);
+  if (!r.ok) {
+    let msg = r.status + "";
+    try { msg = (await r.json()).detail || msg; } catch (e) {}
+    throw new Error(typeof msg === "string" ? msg : "잘못된 요청입니다.");
+  }
+  return r.json();
+}
+async function doSearch() {
+  const q = $("q").value.trim();
+  const k = parseInt($("k").value, 10);
+  $("status").textContent = "";
+  if (!q) { $("status").textContent = "질문을 입력하세요."; return; }
+  if (!(k >= 1 && k <= 20)) { $("status").textContent = "Top-k는 1~20입니다."; return; }
+  $("status").textContent = "검색 중...";
+  try {
+    const d = await getJson(`/api/search?q=${encodeURIComponent(q)}&k=${k}`);
+    hits = d.hits;
+    $("status").textContent = `${hits.length}개 결과`;
+  } catch (e) {
+    hits = [];
+    $("status").textContent = "오류: " + e.message;
+  }
+  render();
+}
+$("go").onclick = doSearch;
+$("q").onkeydown = e => { if (e.key === "Enter") doSearch(); };
+$("th").oninput = render;
+(async () => {
+  try {
+    const qs = await getJson("/api/questions");
+    qs.forEach(q => {
+      const b = el("button", "", q.question);
+      b.onclick = () => { $("q").value = q.question; doSearch(); };
+      $("qs").appendChild(b);
+    });
+    const all = await getJson("/api/chunks");
+    $("cnt").textContent = `(${all.length}개)`;
+    all.forEach(c => $("all").appendChild(chunkBox(c)));
+  } catch (e) {
+    $("status").textContent = "초기 로딩 오류: " + e.message;
+  }
+})();
+</script></body></html>

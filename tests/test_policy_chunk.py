@@ -206,3 +206,9 @@ def test_long_sentence_split_keeps_all_text():
 def test_bad_max_chars():
     with pytest.raises(ValueError):
         build_chunks(PDF, max_chars=100, overlap=100)
+
+
+@needs_pdf
+def test_minus_sign_kept(chunks):
+    """61쪽 감액 예시의 빼기 표시(soft hyphen으로 저장됨)를 지우면 뜻이 바뀐다."""
+    assert any("400만원\xad200만원" in norm(c.text) for c in chunks if c.page <= 61 <= c.page_end)

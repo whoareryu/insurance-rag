@@ -59,7 +59,7 @@ def _clean(text: str) -> str:
     """추출 과정의 제어 문자(\\x01)는 어절 구분 자리에 쓰였으므로 공백으로 바꾼다."""
     if "\x01" in text:
         text = re.sub(r"[\x01 ]+", " ", text)
-    return text.replace("­", "")
+    return text
 
 
 def _raw_lines(page) -> list[Line]:

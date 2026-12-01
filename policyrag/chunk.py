@@ -111,6 +111,9 @@ def _continues(prev: Line, ln: Line) -> bool:
         if len(ln.text.strip()) <= 4 and len(prev.text.strip()) <= 4:
             return False
         return prev.x0 - 40 < ln.x0 < prev.x1 and 0 < ln.y - prev.y < 30
+    # 같은 쪽에서 위로 올라가거나 옆으로 벗어나면 다른 칸·단이다
+    if prev.page == ln.page and (ln.y < prev.y - 4 or ln.x0 >= prev.x1 or ln.x1 <= prev.x0):
+        return False
     if abs(prev.size - ln.size) > 0.7 or prev.color != ln.color and _is_heading_color(prev):
         return False
     if re.search(r"[다요음함임]\.\s*$|경우\s*$", prev.text) and (prev.x1 < 520 and ln.x0 <= prev.x0 + 2):
@@ -179,7 +182,7 @@ def _atoms(lines: list[Line], section_kind: str, max_chars: int) -> list[list[At
             brk = "para"
         if prev is not None and prev.color == WHITE and prev.row is None:
             brk = None                       # 상자 머리글은 내용과 붙인다
-        sep = " " if brk == "mid" else "\n"
+        sep = "\n"                           # 칸·문단마다 줄을 바꿔 서로 붙지 않게 한다
         for k, piece in enumerate(split_long(text, max_chars)):
             groups[-1][1].append(Atom(piece, para[0].page, para[-1].page, brk if k == 0 else "mid",
                                       sep if k == 0 else " ", clause, groups[-1][0]))

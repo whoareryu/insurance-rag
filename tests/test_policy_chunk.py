@@ -212,3 +212,56 @@ def test_bad_max_chars():
 def test_minus_sign_kept(chunks):
     """61쪽 감액 예시의 빼기 표시(soft hyphen으로 저장됨)를 지우면 뜻이 바뀐다."""
     assert any("400만원\xad200만원" in norm(c.text) for c in chunks if c.page <= 61 <= c.page_end)
+
+
+def raw_body(doc, pno):
+    """쪽 원문(스트림 순서)에서 꼬리글만 뺀 글자."""
+    out = []
+    for b in doc[pno - 1].get_text("dict")["blocks"]:
+        for ln in b.get("lines", []):
+            t = "".join(s["text"] for s in ln["spans"])
+            if not t.strip() or (ln["bbox"][1] > 800 and ln["spans"][0]["font"] in ("AllAndNone", "Haansoft20Batang")):
+                continue
+            out.append(norm(t))
+    return "".join(out)
+
+
+def is_verbatim(segment, raws):
+    """원문에 연속으로 있거나, 쪽 경계에서 둘로 나뉘어 이웃한 두 쪽에 연속으로 있다."""
+    s = norm(segment)
+    if any(s in r for r in raws):
+        return True
+    return any(s[:k] in a and s[k:] in b for a, b in zip(raws, raws[1:]) for k in range(1, len(s)))
+
+
+@needs_pdf
+def test_paragraphs_and_cells_are_contiguous_in_source(chunks):
+    """줄바꿈으로 구분된 문단·칸마다 PDF 원문에 글자 그대로 이어져 있다(칸 사이 섞임 없음)."""
+    doc = pymupdf.open(PDF)
+    raw = {p: raw_body(doc, p) for p in range(1, doc.page_count + 1)}
+    bad, seen = [], set()
+    for c in chunks:
+        if c.page < 32:
+            continue
+        raws = [raw[p] for p in range(c.page, c.page_end + 1) if raw[p]]
+        seen.update(range(c.page, c.page_end + 1))
+        bad += [(c.id, c.page, seg[:60]) for seg in c.text.split("\n") if not is_verbatim(seg, raws)]
+    assert {79, 94, 113, 144, 181} <= seen
+    assert not bad, (len(bad), bad[:20])
+
+
+@needs_pdf
+def test_wrapped_cells_not_interleaved(chunks):
+    def on(page):
+        return [norm(c.text) for c in chunks if c.page <= page <= c.page_end]
+
+    for days in ("31일 이후부터 60일", "61일 이후부터 90일"):
+        rate = "4.0" if days.startswith("31") else "6.0"
+        row = norm(f"지급기일의 {days} 이내 기간 보험계약대출이율 + 가산이율({rate}%)")
+        for page in (113, 181):
+            assert any(row in t for t in on(page)), (page, days)
+    row79 = norm("구 분 지급금액 유 치 보험가입금액의 0.2% 영구치 보험가입금액의 1%")
+    assert any(row79 in t for t in on(79))
+    for c in chunks:
+        if c.page <= 144 <= c.page_end:
+            assert not re.search(r"지급함\)[ ]?크라운", c.text)

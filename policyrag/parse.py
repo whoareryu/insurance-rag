@@ -89,13 +89,29 @@ def _visual_rows(lines: list[Line]) -> list[list[Line]]:
     return [sorted(r, key=lambda l: l.x0) for r in rows]
 
 
-def _is_parallel(cols: list[list[Line]]) -> bool:
-    """칸마다 여러 줄이고 오른쪽 칸의 짧은 값(지급률·코드)이 첫 칸 줄과 높이가 맞으면 나란한 목록."""
-    if len(cols) < 2 or any(len(c) < 2 for c in cols):
-        return False
-    first = [l.y for l in cols[0]]
-    return all(len(l.text.strip()) <= 12 and any(abs(l.y - y) <= Y_TOL for y in first)
-               for col in cols[1:] for l in col)
+VALUE_RE = re.compile(r"^[A-Z]?\d[\d.,~∼*+%]*$")
+LIST_RE = re.compile(r"^\s*\d{1,2}\)")
+
+
+def _pair_list(cols: list[list[Line]]) -> list[list[Line]] | None:
+    """한 칸에 항목 목록, 다른 칸에 값(지급률·코드) 목록이 든 행을 항목별로 나눈다. 아니면 None.
+
+    줄바꿈된 항목은 통째로 두고 그 뒤에 값을 붙인다. 한글이 든 칸은 값으로 보지 않는다.
+    """
+    if len(cols) != 2 or len(cols[1]) < 2 or not all(VALUE_RE.match(l.text.strip()) for l in cols[1]):
+        return None
+    numbered = any(LIST_RE.match(l.text) for l in cols[0])
+    items: list[list[Line]] = []
+    for ln in cols[0]:
+        if not items or not numbered or LIST_RE.match(ln.text):
+            items.append([ln])
+        else:
+            items[-1].append(ln)
+    if len(items) != len(cols[1]):
+        return None
+    if not all(it[0].y - Y_TOL <= v.y <= it[-1].y + Y_TOL for it, v in zip(items, cols[1])):
+        return None
+    return [it + [v] for it, v in zip(items, cols[1])]
 
 
 def _table_lines(table, lines: list[Line], tag: tuple) -> list[Line]:
@@ -115,13 +131,14 @@ def _table_lines(table, lines: list[Line], tag: tuple) -> list[Line]:
         if min(c[1] for c in cells) >= reach - 1:
             group += 1
         reach = max(reach, *(c[3] for c in cells))
-        cols = [[l for vr in _visual_rows(cells[c]) for l in vr] for c in sorted(cells, key=lambda c: c[0])]
-        flat = [l for col in cols for l in col]
-        if _is_parallel(cols):
-            for k, sub in enumerate(_visual_rows(flat)):
+        # 칸 안은 PDF 스트림 순서(겹친 표도 이 순서에서는 칸이 섞이지 않는다)
+        cols = [cells[c] for c in sorted(cells, key=lambda c: c[0])]
+        pairs = _pair_list(cols)
+        if pairs:
+            for k, sub in enumerate(pairs):
                 out += [replace(l, row=(*tag, f"{group}-{k}", f"{r}-{k}")) for l in sub]
         else:
-            out += [replace(l, row=(*tag, str(group), str(r))) for l in flat]
+            out += [replace(l, row=(*tag, str(group), str(r))) for col in cols for l in col]
     return out
 
 
@@ -146,7 +163,7 @@ def _page_lines(page) -> list[Line]:
         while tables and min(l.y for l in tables[0]) < row[0].y:
             out += tables.pop(0)
         for first in row:
-            out += [l for vr in _visual_rows(blocks[first.block]) for l in vr]
+            out += blocks[first.block]
     return out + [l for t in tables for l in t]
 
 

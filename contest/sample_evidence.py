@@ -240,17 +240,23 @@ def split_by_id(ids: list[str]) -> dict[str, str]:
     return {i: "tune" if i in tune else "holdout" for i in ids}
 
 
+LEAD_MARKER = re.compile(r"^\s*(?:(?:주\)|\(주\)|[①-⑳㉑-㉟]|\d{1,2}[.)](?!\d)|[가-하][.)]|[-※▪◦•])\s*)+")
+CROSS_REF = re.compile(r"제\s*\d+\s*(조(?:의\s*\d+)?|항|호)")
+
+
+def canonical(text: str) -> str:
+    """같은 문구 비교용: 앞 번호 표지를 떼고, 조·항·호 번호와 계약/특약 차이만 무시한다.
+
+    그 밖의 낱말·숫자가 하나라도 다르면 다른 문구다.
+    """
+    text = CROSS_REF.sub(lambda m: "제#" + m.group(1)[0], LEAD_MARKER.sub("", text))
+    return normalize(text.replace("특약", "계약"))
+
+
 def same_wording(evidence: str, units: list[Unit]) -> list[str]:
-    """문서 다른 곳의 같은 문구: 정규화 뒤 같거나 서로 70% 이상 겹침."""
-    found: list[str] = []
-    norm = normalize(evidence)
-    for u in units:
-        t = u.text
-        if t == evidence or t in found or not 0.5 * len(norm) <= len(normalize(t)) <= 2 * len(norm):
-            continue
-        if normalize(t) == norm or (coverage(t, evidence) >= HIT_THRESHOLD and coverage(evidence, t) >= HIT_THRESHOLD):
-            found.append(t)
-    return found
+    """문서 다른 곳의 같은 문구(canonical이 같은 것)만. 비슷하기만 한 문구는 넣지 않는다."""
+    key = canonical(evidence)
+    return list(dict.fromkeys(u.text for u in units if u.text != evidence and canonical(u.text) == key))
 
 
 def build() -> list[dict]:
@@ -292,6 +298,8 @@ def check(devset: list[dict], evidence: list[dict]) -> list[str]:
             errors.append(f"{d['id']}: 유형 {d['type']}")
         if d["gold"][0] != e["text"] or (d["rider"] and len(d["gold"]) != 1):
             errors.append(f"{d['id']}: gold 오류")
+        if any(canonical(g) != canonical(e["text"]) for g in d["gold"]):
+            errors.append(f"{d['id']}: 근거와 다른 문구가 gold에 있음")
         key = re.sub(r"[\s·]", "", short_name(e["section"]))
         named = key in re.sub(r"[\s·]", "", q)
         if e["name_rider"] != named and e["kind"] == "rider":

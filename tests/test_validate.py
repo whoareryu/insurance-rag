@@ -1,7 +1,15 @@
 """제출 파일 형식 검사."""
 import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
 
 from contest.validate import check, dump
+
+VALIDATE = Path(__file__).resolve().parent.parent / "contest" / "validate.py"
 
 
 def ok(n=3):
@@ -68,3 +76,47 @@ def test_malformed_never_raises():
 def test_errors_never_echo_question_text():
     s = ok(); s["results"][0].update(question="비밀질문", contexts=[])
     assert not any("비밀질문" in e for e in check(s, n=3))
+
+
+def test_lone_surrogate_and_non_json_values_return_errors():
+    s = ok(); s["results"][0]["contexts"][0] = "근거\ud800"
+    errs = check(s, n=3)
+    assert errs and any("q001" in e and "UTF-8" in e for e in errs)
+    s = ok(); s["results"][0]["question"] = "질문\udc00"
+    assert any("UTF-8" in e for e in check(s, n=3))
+    for bad in (object(), {1, 2}, float("nan"), b"x"):
+        s = ok(); s["results"][0]["extra"] = bad
+        assert any("JSON" in e for e in check(s, n=3)), bad
+    s = ok(); s["results"][0]["self"] = s
+    assert any("JSON" in e for e in check(s, n=3))
+    s = ok(); s["results"][0]["id"] = "q\ud800"
+    assert all(e.encode("utf-8") for e in check(s, n=3))
+
+
+@pytest.mark.parametrize("make", ["missing_arg", "missing_file", "directory", "not_json", "not_utf8", "deep", "surrogate"])
+def test_cli_reports_errors_without_traceback(tmp_path, make):
+    f = tmp_path / "submission.json"
+    if make == "directory":
+        f.mkdir()
+    elif make == "not_json":
+        f.write_text("{이건 json이 아님", encoding="utf-8")
+    elif make == "not_utf8":
+        f.write_bytes('{"results": "한글"}'.encode("cp949"))
+    elif make == "deep":
+        f.write_text("[" * 200_000, encoding="utf-8")
+    elif make == "surrogate":
+        f.write_text(json.dumps({"results": [{"id": "q\ud800", "contexts": ["\ud800"]}]}), encoding="utf-8")
+    args = [] if make == "missing_arg" else [str(f)]
+    r = subprocess.run([sys.executable, str(VALIDATE), *args], capture_output=True, text=True)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr + r.stdout
+    assert r.stdout.strip()
+    if make == "missing_arg":
+        assert "사용" in r.stdout
+
+
+def test_cli_accepts_valid_file(tmp_path):
+    f = tmp_path / "submission.json"
+    f.write_text(dump(ok(250)), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(VALIDATE), str(f)], capture_output=True, text=True)
+    assert r.returncode == 0 and "통과" in r.stdout

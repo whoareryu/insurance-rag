@@ -7,7 +7,7 @@ from typing import Literal
 import anthropic
 import httpx2
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import llm.client as lc
 from llm.client import (AuthError, BadRequestError, BudgetExceededError, ClaudeClient, EmptyResponseError,
@@ -445,3 +445,144 @@ def test_lab0_bad_key_has_no_traceback(monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk ant bad")
     lab0.main()
     assert "키" in capsys.readouterr().out
+
+
+# ---------- Fix round 1 ----------
+def worst_of(monkeypatch):
+    seen = []
+    orig = Ledger.reserve
+
+    def spy(self, model, usd, *rest):
+        seen.append(usd)
+        return orig(self, model, usd, *rest)
+    monkeypatch.setattr(Ledger, "reserve", spy)
+    return seen
+
+
+T = httpx2.ReadTimeout("slow")
+
+
+@pytest.mark.parametrize("script,cls,n", [
+    ((T, T, T, err(429, "rate_limit_error")), RateLimitError, 3),
+    ((T, T, T, err(400, "invalid_request_error")), BadRequestError, 3),
+    ((T, T, T, httpx2.ConnectError("x")), NetworkError, 3),
+    ((T, T, T, T), NetworkError, 4),
+    ((T, err(401, "authentication_error")), AuthError, 1),
+    ((httpx2.ConnectError("x"), httpx2.RemoteProtocolError("cut"), err(400)), BadRequestError, 1),
+    ((err(504), err(529, "overloaded_error"), err(400)), BadRequestError, 1),  # 504는 처리됐을 수 있음
+    ((T, httpx2.Response(200, json={"hello": 1})), LLMError, 2),
+])
+def test_ambiguous_attempts_are_all_charged(script, cls, n, ledger, monkeypatch):
+    seen = worst_of(monkeypatch)
+    c, t = client(*script, ledger=ledger)
+    with pytest.raises(cls) as e:
+        c.generate_text("s", "u")
+    assert len(t.requests) == len(script)
+    assert ledger.total() == pytest.approx(seen[0] * n)
+    assert e.value.usage.cost_usd == pytest.approx(seen[0] * n)
+
+
+@pytest.mark.parametrize("k", [1, 3])
+def test_timeout_then_success_charges_both(k, ledger, monkeypatch):
+    seen = worst_of(monkeypatch)
+    c, t = client(*[T] * k, msg("ok"), ledger=ledger)
+    text, usage = c.generate_text("s", "u")
+    actual = (100 * 2 + 50 * 10) / 1e6
+    assert text == "ok" and len(t.requests) == k + 1
+    assert ledger.total() == pytest.approx(seen[0] * k + actual) == usage.cost_usd
+
+
+def test_cap_respected_with_ambiguous_attempts(tmp_path, monkeypatch):
+    seen = worst_of(monkeypatch)
+    c, _ = client(msg(), ledger=Ledger(tmp_path / "probe.jsonl"))
+    c.generate_text("s", "u")
+    led = Ledger(tmp_path / "l.jsonl", max_run=seen[0] * 2.5)
+    c, t = client(T, ledger=led)
+    with pytest.raises(BudgetExceededError):
+        c.generate_text("s", "u")
+    assert len(t.requests) == 2 and led.total() == pytest.approx(seen[0] * 2)
+
+
+def test_stream_timeouts_then_error_and_success(ledger, monkeypatch):
+    seen = worst_of(monkeypatch)
+    c, _ = client(T, T, err(400), ledger=ledger)
+    with pytest.raises(BadRequestError):
+        list(c.stream_text("s", "u"))
+    assert ledger.total() == pytest.approx(seen[0] * 2)
+    c, _ = client(T, sse(*stream_events()), ledger=ledger)
+    assert list(c.stream_text("s", "u")) == ["안", "녕"]
+    assert ledger.total() == pytest.approx(seen[0] * 3 + (10 * 2 + 20 * 10) / 1e6)
+
+
+def test_body_read_failure_is_ambiguous(ledger, monkeypatch):
+    class Cut(httpx2.SyncByteStream):
+        def __iter__(self):
+            yield b'{"id":'
+            raise httpx2.ReadError("cut")
+    seen = worst_of(monkeypatch)
+    c, t = client(lambda _r: httpx2.Response(200, stream=Cut(), headers={"content-type": "application/json"}), ledger=ledger)
+    with pytest.raises(NetworkError):
+        c.generate_text("s", "u")
+    assert ledger.total() == pytest.approx(seen[0] * len(t.requests))
+
+
+BAD_USAGE = [None, {}, {"input_tokens": None, "output_tokens": None}, {"input_tokens": 10}, {"input_tokens": -5, "output_tokens": 1},
+             {"input_tokens": 10, "output_tokens": -10**9}, {"input_tokens": "10", "output_tokens": 1}, {"input_tokens": True, "output_tokens": 1},
+             {"input_tokens": 1.5, "output_tokens": 1}, {"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": -9},
+             {"input_tokens": 1, "output_tokens": 1, "cache_creation_input_tokens": "x"}, "garbage", []]
+
+
+@pytest.mark.parametrize("usage", BAD_USAGE)
+def test_bad_usage_settles_worst_case(usage, ledger, monkeypatch):
+    seen = worst_of(monkeypatch)
+    body = json.loads(msg()(None).content)
+    body["usage"] = usage
+    c, _ = client(lambda _r: httpx2.Response(200, json=body), ledger=ledger)
+    with pytest.raises(LLMError, match="사용량"):
+        c.generate_text("s", "u")
+    assert ledger.total() == pytest.approx(seen[0])
+
+
+def test_null_cache_fields_are_fine(ledger):
+    c, _ = client(msg(usage={"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": None,
+                             "cache_creation_input_tokens": None}), ledger=ledger)
+    assert c.generate_text("s", "u")[1].cost_usd == pytest.approx(12e-6)
+
+
+@pytest.mark.parametrize("bad", [-0.1, float("nan"), float("inf"), "1", None, True])
+def test_ledger_refuses_bad_costs_without_writing(bad, ledger):
+    cid = ledger.reserve("m", 0.5)
+    for call in (lambda: ledger.settle(cid, bad), lambda: ledger.reserve("m", bad)):
+        with pytest.raises(LedgerError):
+            call()
+    assert ledger.total() == pytest.approx(0.5)
+
+
+def test_fatal_errors_from_tool_handlers_are_raised():
+    def spend(_a):
+        raise BudgetExceededError("상한")
+    c, t = client(tool_msg(("find", {"query": "x"})), msg("끝"))
+    with pytest.raises(BudgetExceededError) as e:
+        c.run_tools("s", "u", {"find": ToolSpec("d", FindArgs, spend)})
+    assert len(t.requests) == 1 and e.value.usage.input_tokens == 100
+
+
+def test_validator_type_error_becomes_tool_error():
+    class P(BaseModel):
+        query: str
+
+        @field_validator("query")
+        @classmethod
+        def check(cls, v):
+            raise TypeError("내부")
+    c, _ = client(tool_msg(("find", {"query": "x"})), msg("끝"))
+    r = c.run_tools("s", "u", {"find": ToolSpec("d", P, lambda a: "x")})
+    assert r.calls[0].is_error and "내부" not in r.calls[0].output
+
+
+def test_real_sockets_are_blocked():
+    import socket
+    with pytest.raises(OSError, match="금지"):
+        socket.create_connection(("api.anthropic.com", 443), timeout=1)
+    with pytest.raises(OSError, match="금지"):
+        socket.create_connection(("93.184.216.34", 80), timeout=1)

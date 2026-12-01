@@ -115,7 +115,7 @@ def test_wrong_page_or_clause_not_verified_and_never_shown_as_fact(kw):
 
 @pytest.mark.parametrize("clause", ["", "조항 없음", "없음"])
 def test_clause_none_accepts_blank_names(clause):
-    r, _ = run({"answer": "답 [2]", "citations": [cite(2, 41, clause, "보험 수익자에게 지급")]})  # 줄바꿈 공백 차이 허용
+    r, _ = run({"answer": "답 [2]", "citations": [cite(2, 41, clause, "치료를 받은 경우에는 보험 수익자에게 지급")]})  # 줄바꿈 공백 차이 허용
     assert r["citations"][0]["verified"] and r["citations"][0]["clause"] is None
 
 
@@ -156,8 +156,8 @@ EVIL = "<script>alert(1)</script><img src=x onerror=1>"
 
 
 def test_review_html_escapes_everything():
-    row = {"id": EVIL, "question": EVIL, "in_policy": True, "error": EVIL, "result": {
-        "answer": EVIL, "held": False, "warnings": [EVIL], "rejected": [], "usage": Usage(),
+    row = {"id": EVIL, "question": EVIL, "in_policy": True, "error": EVIL, "usage": Usage(), "result": {
+        "answer": EVIL, "held": False, "warnings": [EVIL], "removed": [EVIL], "rejected": [], "usage": Usage(),
         "retrieved": [dict(CHUNKS[0], clause=EVIL, text=EVIL, chunk_id=EVIL)],
         "citations": [{"number": 1, "page": 44, "clause": EVIL, "quote": EVIL, "verified": False, "reason": EVIL}]}}
     html = answer_review.build_html([row], "claude-sonnet-5-5")
@@ -172,7 +172,7 @@ def test_collect_marks_unrun_after_fatal_and_continues_after_other_errors():
     def fake(_q):
         raise seq.pop(0)
     rows = answer_review.collect(qs, fake)
-    assert [r["error"] for r in rows] == ["거절", "미실행: 키 없음", "미실행: 키 없음"]
+    assert [r["error"] for r in rows] == ["오류: 거절", "미실행: 키 없음", "미실행: 키 없음"]
     assert "미실행" in answer_review.build_html(rows, "m")
 
 
@@ -207,7 +207,7 @@ def test_eval_set_evidence_is_on_those_pdf_pages():
 
 
 def result(held=False, retrieved=CHUNKS):
-    return {"answer": ans.HOLD if held else "연간 1회 [1]", "held": held, "citations": [], "rejected": [], "warnings": [],
+    return {"answer": ans.HOLD if held else "연간 1회 [1]", "held": held, "citations": [], "rejected": [], "warnings": [], "removed": [],
             "retrieved": retrieved, "usage": Usage()}
 
 
@@ -248,7 +248,7 @@ def test_judge_error_is_recorded_not_raised():
     def bad(_q, _r):
         raise LLMError("채점 실패")
     rows = ev.run(items, lambda q, k: CHUNKS, lambda q: result(), bad)
-    assert rows[0]["judge"] is None and rows[0]["judge_error"] == "채점 실패" and rows[0]["stage"] == "미채점"
+    assert rows[0]["judge"] is None and rows[0]["judge_error"] == "오류: 채점 실패" and rows[0]["stage"] == "미채점"
 
 
 def test_eval_html_escapes():
@@ -257,3 +257,164 @@ def test_eval_html_escapes():
                   lambda q, r: (ev.Judgement(score=0, reason=EVIL), Usage()))
     html = ev.build_html(rows, ev.summarize(rows), EVIL, EVIL)
     assert "<script>alert" not in html and "<img" not in html
+
+
+# ---------- Fix round 1 ----------
+@pytest.mark.parametrize("bad", ["[1~5]", "[1-5]", "[1∼5]", "［7］", "【7】", "[7번]", "[문서 7]", "[p.99]", "[1、7]", "[1;7]", "[1 7]", "[^7]",
+                                 "[7, 8]", "[ 7 ]", "[-7]", "〔7〕", "[#7]", "[출처: 7]", "[99쪽]", "[1·7]", "[1 및 7]", "[７]", "[0]",
+                                 "[1～9]", "[5–1]", "[99999999999999999999~999999999999999999999]"])
+def test_any_bracketed_numeric_marker_is_normalized(bad):
+    r, _ = run({"answer": f"파노라마는 연간 1회까지입니다 [1]{bad}.", "citations": [cite()]})
+    assert not r["held"] and set(__import__("re").findall(r"\[[^\]]*\]", r["answer"])) == {"[1]"}
+    assert not any(b in r["answer"] for b in "［】〔")
+    assert r["warnings"]
+
+
+@pytest.mark.parametrize("bad", ["[7]", "［7］", "【문서 7】", "[p.99]", "[2~5]"])
+def test_only_invalid_markers_hold(bad):
+    assert run({"answer": f"파노라마는 연간 1회까지입니다 {bad}.", "citations": [cite()]})[0]["held"]
+
+
+def test_fullwidth_and_worded_valid_markers_become_plain():
+    r, _ = run({"answer": "파노라마는 연간 1회입니다［１］. 한도는 연 단위입니다 [문서 1].", "citations": [cite()]})
+    assert r["answer"] == "파노라마는 연간 1회입니다[1]. 한도는 연 단위입니다 [1]." and not r["warnings"]
+
+
+@pytest.mark.parametrize("keep", ["(5년)", "(1회)", "[이하 급여 인정 기준]", "(연간 1회 한도)", "(신경치료)", "(1)"])
+def test_legitimate_parentheses_survive(keep):
+    r, _ = run({"answer": f"파노라마{keep}는 연간 1회까지입니다 [1].", "citations": [cite()]})
+    assert keep in r["answer"]
+
+
+def test_paren_number_at_sentence_end_is_an_invalid_marker_but_list_numbers_stay():
+    r, _ = run({"answer": "파노라마는 연간 1회까지입니다 [1] (7).", "citations": [cite()]})
+    assert "(7)" not in r["answer"] and "[1]" in r["answer"]
+    assert "(7)" not in run({"answer": "파노라마는 연간 1회까지입니다. [1](7)", "citations": [cite()]})[0]["answer"]
+    r, _ = run({"answer": "(7) 파노라마는 연간 1회까지입니다 [1].", "citations": [cite()]})
+    assert "(7)" in r["answer"]
+    assert run({"answer": "파노라마는 연간 1회까지입니다 (1).", "citations": [cite()]})[0]["held"]  # 괄호 숫자는 인용이 아니다
+
+
+@pytest.mark.parametrize("claim", ["제99조(p.77)에 따르면 무제한입니다 [1].", "제 99 조에 따르면 무제한입니다 [1].", "제99조의2에 따라 무제한입니다 [1].",
+                                   "77쪽에 따르면 무제한입니다 [1].", "p. 77에 나옵니다 [1].", "P77 참조 [1].", "44~77쪽에 있습니다 [1].",
+                                   "페이지 77에 있습니다 [1].", "제４조가 아니라 제９９조입니다 [1].", "제4조의2에 따릅니다 [1].", "pp.44-77에 있습니다 [1].",
+                                   "제99조에 따르면 무제한입니다. [1]"])
+def test_sentence_naming_unknown_clause_or_page_is_removed(claim):
+    r, _ = run({"answer": f"파노라마는 연간 1회입니다 [1]. {claim} 한도는 매년 다시 계산합니다 [1].", "citations": [cite()]})
+    assert r["answer"] == "파노라마는 연간 1회입니다 [1]. 한도는 매년 다시 계산합니다 [1]."
+    assert len(r["removed"]) == 1 and any("뺐습니다" in w for w in r["warnings"])
+    r, _ = run({"answer": claim, "citations": [cite()]})
+    assert r["held"] and r["answer"] == ans.HOLD and r["removed"]
+
+
+@pytest.mark.parametrize("ok", ["제4조에 따라 연간 1회입니다 [1].", "44쪽에 따르면 연간 1회입니다 [1].", "p.41을 함께 보세요 [1].", "제3조를 봅니다 [1].",
+                                "부표 1.5배 기준입니다 [1]."])
+def test_known_clause_and_page_survive(ok):
+    chunks = [dict(CHUNKS[0], text=CHUNKS[0]["text"] + " 의료법 제 3 조에서 정한"), CHUNKS[1]]
+    r, _ = run({"answer": ok, "citations": [cite()]}, chunks)
+    assert r["answer"] == ok and not r["removed"]
+
+
+def test_clause_only_in_hidden_chunk_is_unknown():
+    assert run({"answer": "제5조에 따라 지급합니다 [1].", "citations": [cite()]})[0]["held"]
+
+
+@pytest.mark.parametrize("quote", ["----------", "|-----|-----|-----|-----|", "보험금을 지급합니다", "① ② ③ ④ ⑤ - - -", "파노라마 촬영은", "· · · 지급합니다 · · ·"])
+def test_trivial_quotes_do_not_verify(quote):
+    text = f"파노라마 촬영은 {quote} 연간 1회 보험금을 지급합니다 |-----|-----|-----|-----| ----------"
+    assert ans.quote_in(quote, text) is False
+
+
+def test_quote_common_to_many_chunks_needs_to_be_longer():
+    common = "해당 치료보험금을 모두 지급합니다"
+    many = [f"{i}번 조항 본문. {common}. 끝 {i}" for i in range(3)]
+    assert ans.quote_in(common, many[0], many) is False
+    assert ans.quote_in(common, many[0], many[:2]) is True
+    long = "같은 문장이라도 충분히 길면 어느 조항에 적힌 것인지 알아볼 수 있다고 봅니다"
+    assert ans.quote_in(long, long, [long] * 5) is True
+
+
+def test_boilerplate_is_rejected_against_whole_corpus_even_if_shown_once(monkeypatch):
+    common = "해당 치료보험금을 모두 지급합니다"
+    monkeypatch.setattr(ans.search, "load_chunks", lambda: [{"chunk_id": f"z{i}", "text": f"{common} {i}"} for i in range(5)])
+    r, _ = run({"answer": "지급합니다 [1].", "citations": [cite(quote=common)]}, [dict(CHUNKS[0], text=f"본문 {common}.")])
+    assert r["held"] and "흔한" in r["rejected"][0]["reason"]
+
+
+def test_real_corpus_trivial_quotes_rejected():
+    import search
+    texts = [c["text"] for c in search.load_chunks()]
+    for q in ("--------", "보험금을 지급합니다", "치료보험금을 지급합니다"):
+        assert not any(ans.quote_in(q, t, texts) for t in texts)
+
+
+def test_uncited_claim_sentences_are_named_in_warnings():
+    r, _ = run({"answer": "네. 파노라마는 연간 1회입니다 [1]. 횟수는 매년 다시 셉니다. 무제한도 가능합니다\n- 첫째 조건이 있습니다", "citations": [cite()]})
+    w = [x for x in r["warnings"] if "인용 없는 문장" in x]
+    assert len(w) == 3 and "횟수는 매년 다시 셉니다" in w[0] and "무제한도 가능합니다" in w[1] and "첫째 조건" in w[2]
+    assert "횟수는 매년 다시 셉니다." in r["answer"]  # 지우지 않는다
+
+
+@pytest.mark.parametrize("text", ["네, 연간 1회입니다. [1]", "연간 1회입니다.[1] 매년 다시 셉니다 [1].", "연간 1회입니다 [1]\n매년 셉니다 [1]",
+                                  "연간 1회입니다.\n[1]", "한도는 1.5배입니다 [1].", "파노라마는 p. 44에 있습니다 [1]."])
+def test_cited_sentences_have_no_warning(text):
+    r, _ = run({"answer": text, "citations": [cite()]})
+    assert not r["held"] and r["warnings"] == []
+
+
+def test_sentence_whose_marker_was_invalid_is_warned():
+    r, _ = run({"answer": "연간 1회입니다 [1]. 무제한입니다 [2].", "citations": [cite()]})
+    assert any("무제한입니다" in w for w in r["warnings"])
+
+
+def test_cli_prints_warnings(monkeypatch, capsys):
+    r, _ = run({"answer": "연간 1회입니다 [1]. 무제한입니다.", "citations": [cite()]})
+    monkeypatch.setattr(ans, "answer", lambda q: r)
+    monkeypatch.setattr(ans.sys, "argv", ["answer.py", "질문"])
+    ans.main()
+    out = capsys.readouterr().out
+    assert "인용 없는 문장" in out and "무제한입니다" in out
+    html = answer_review.build_html([{"id": "t", "question": "q", "in_policy": True, "result": r, "error": "", "usage": r["usage"]}], "m")
+    assert "인용 없는 문장" in html
+
+
+def test_failed_call_cost_is_in_html():
+    def fake(_q):
+        raise RefusalError("거절", Usage(cost_usd=0.1234))
+    rows = answer_review.collect([{"id": "t", "question": "q", "in_policy": True}], fake)
+    assert "$0.1234" in answer_review.build_html(rows, "m")
+    items = [{"id": "t", "question": "q", "in_policy": True, "pages": [44]}]
+    rows = ev.run(items, lambda q, k: CHUNKS, fake, None)
+    assert ev.summarize(rows)["usage"].cost_usd == pytest.approx(0.1234) and rows[0]["stage"] == "오류"
+
+    def bad_judge(_q, _r):
+        raise RefusalError("거절", Usage(cost_usd=0.05))
+    rows = ev.run(items, lambda q, k: CHUNKS, lambda q: result(), bad_judge)
+    assert ev.summarize(rows)["usage"].cost_usd == pytest.approx(0.05)
+
+
+def test_eval_report_notes_in_sample():
+    rows = ev.run([{"id": "t", "question": "q", "in_policy": True, "pages": [44]}], lambda q, k: CHUNKS, lambda q: result(True), None)
+    assert "in-sample" in ev.build_html(rows, ev.summarize(rows), "m", "j")
+
+
+def test_unrun_report_does_not_overwrite_committed_html(tmp_path, monkeypatch):
+    out = tmp_path / "labs" / "answer_review.html"
+    monkeypatch.setattr(answer_review, "RUNS", tmp_path / "runs")
+    out.parent.mkdir()
+    assert answer_review.write_report(out, "미실행본", complete=False) == out  # 없으면 만든다
+    assert answer_review.write_report(out, "정상본", complete=True) == out
+    other = answer_review.write_report(out, "미실행본2", complete=False)
+    assert other.parent == tmp_path / "runs" and out.read_text() == "정상본" and other.read_text() == "미실행본2"
+
+
+def test_keyless_mains_keep_existing_reports(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(answer_review, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(ans.search, "retrieve", lambda q, k: CHUNKS)
+    for mod in (answer_review, ev):
+        out = tmp_path / f"{mod.__name__}.html"
+        out.write_text("정상본")
+        monkeypatch.setattr(mod, "OUT", out)
+        mod.main()
+        assert out.read_text() == "정상본" and "미실행" in (tmp_path / "runs" / out.name).read_text()
+    assert "덮어쓰지" in capsys.readouterr().out

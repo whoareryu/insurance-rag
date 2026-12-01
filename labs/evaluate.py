@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 import answer as ans  # noqa: E402
 import search  # noqa: E402
-from answer_review import result_html  # noqa: E402
+from answer_review import error_label, result_html, write_report  # noqa: E402
 from html_utils import esc, html_page  # noqa: E402
 from llm.client import DEFAULT_MODEL, FATAL, ClaudeClient, LLMError, Usage, default_model, judge_model  # noqa: E402
 
@@ -87,30 +87,31 @@ def run(items: list[dict], retriever, answer_fn, judge_fn) -> list[dict]:
     def call(fn, *args):
         nonlocal stopped
         if stopped:
-            return None, stopped
+            return None, stopped, Usage()
         try:
-            return fn(*args), ""
+            return fn(*args), "", Usage()
         except LLMError as e:
-            msg = f"미실행: {e}" if isinstance(e, FATAL) else str(e)
+            msg = error_label(e)
             stopped = msg if isinstance(e, FATAL) else ""
-            return None, msg
+            return None, msg, e.usage or Usage()
 
     for it in items:
         hits = retriever(it["question"], K)
         row = {**it, "hits": hits, "retrieval": retrieval_metrics(it["pages"], [h["page"] for h in hits]) if it["in_policy"] else None,
                "judge": None, "judge_error": "", "usage": Usage()}
-        row["result"], row["error"] = call(answer_fn, it["question"])
+        row["result"], row["error"], row["usage"] = call(answer_fn, it["question"])
         if row["result"]:
             row["usage"] = row["result"]["usage"]
             if not row["result"]["held"]:
-                got, row["judge_error"] = call(judge_fn, it["question"], row["result"])
+                got, row["judge_error"], lost = call(judge_fn, it["question"], row["result"])
+                row["usage"] = row["usage"] + lost
                 if got:
                     row["judge"], usage = got
                     row["usage"] = row["usage"] + usage
             row["stage"] = failure_stage(it["in_policy"], row["result"]["held"], row["judge"].score if row["judge"] else None,
                                          row["retrieval"]["hit"] if row["retrieval"] else None)
         else:
-            row["stage"] = "미실행"
+            row["stage"] = "미실행" if row["error"].startswith("미실행") else "오류"
         rows.append(row)
     return rows
 
@@ -140,6 +141,8 @@ def build_html(rows: list[dict], s: dict, model: str, judge_name: str) -> str:
     na = "미실행"
     body = ["<h1>실습 7: 자체 평가</h1>",
             f"<p class=\"meta\">답변 {esc(model)} · 채점 {esc(judge_name)} · 임계값 {ans.THRESHOLD:g} · LLM 비용 ${s['usage'].cost_usd:.4f}</p>",
+            "<p>주의: 이 평가셋을 보며 프롬프트를 고쳤으므로 표본 내(in-sample) 수치입니다. 문항이 10개뿐이고 채점 모델이 답변 모델과 "
+            "같을 수 있어 새 질문에서의 성능을 뜻하지 않습니다.</p>",
             _table(["지표", "값"], [
                 [f"검색 Recall@{K} (정답 쪽 비율, {s['n_in']}문항)", f"{s['recall']:.3f}"],
                 [f"검색 Hit@{K} (정답 쪽 하나라도)", f"{s['hit']:.3f}"],
@@ -174,14 +177,15 @@ def main() -> None:
     judge_name = judge_model(DEFAULT_MODEL)
     rows = run(items, search.retrieve, ans.answer, lambda q, r: judge(q, r, ClaudeClient(), judge_name))
     s = summarize(rows)
-    OUT.write_text(build_html(rows, s, default_model(), judge_name), encoding="utf-8")
+    complete = all(not (r["error"] + r["judge_error"]).startswith("미실행") for r in rows)
+    out = write_report(OUT, build_html(rows, s, default_model(), judge_name), complete)
     print(f"Recall@{K} {s['recall']:.3f} · Hit@{K} {s['hit']:.3f} · MRR@{K} {s['mrr']:.3f} (약관 내 {s['n_in']}문항)")
     print("근거 충실도:", "미실행" if s["judge_avg"] is None else f"{s['judge_avg']:.2f} ({s['judged']}문항)",
           f"· 보류 성공 {s['hold_ok']}/{s['done_out']} · 과잉 보류 {s['over_hold']}/{s['done_in']} · 비용 ${s['usage'].cost_usd:.4f}")
     for r in rows:
         print(r["id"], r["stage"], "보류" if r["result"] and r["result"]["held"] else "",
               f"judge={r['judge'].score} {r['judge'].reason}" if r["judge"] else r["judge_error"] or r["error"])
-    print("생성:", OUT)
+    print("생성:", out)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Claude API 래퍼: 구조화 출력·텍스트·도구 루프·스트리밍 + 비용 기록/상한 + 한국어 오류.
 
-- 재시도(408/409/429/5xx/연결)는 SDK의 max_retries=3에 맡긴다.
+- 재시도(408/409/429/5xx/연결)는 SDK의 max_retries=3에 맡긴다. 시도마다 _Attempts가 과금 가능성을 센다.
 - temperature·prefill·강제 tool_choice·thinking 설정은 보내지 않는다(현재 모델에서 400).
 - 주소는 api.anthropic.com으로 고정한다(환경 변수로 키가 다른 곳에 가지 않도록).
 """
@@ -9,7 +9,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -83,8 +83,12 @@ def cost_of(model: str, input_tokens: int, output_tokens: int, cache_read: int, 
 
 
 def _usage(model: str, raw, started: float) -> Usage:
-    n = [raw.input_tokens or 0, raw.output_tokens or 0, raw.cache_read_input_tokens or 0,
-         raw.cache_creation_input_tokens or 0]
+    """응답 사용량. 빠졌거나 음수·정수가 아니면 믿을 수 없으므로 오류(최악 비용으로 정산된다)."""
+    n = [getattr(raw, "input_tokens", None), getattr(raw, "output_tokens", None)]
+    n += [0 if v is None else v for v in (getattr(raw, "cache_read_input_tokens", None),
+                                          getattr(raw, "cache_creation_input_tokens", None))]
+    if any(type(v) is not int or v < 0 for v in n):
+        raise InvalidResponseError("Claude 응답의 사용량 정보가 올바르지 않아 답변을 쓰지 않았습니다. 다시 실행하세요.")
     return Usage(*n, latency_ms=int((time.perf_counter() - started) * 1000), cost_usd=cost_of(model, *n))
 
 
@@ -119,11 +123,13 @@ def _run_tool(tools: dict[str, ToolSpec], name: str, raw: Any) -> ToolCall:
         return ToolCall(name, args, "없는 도구입니다.", True)
     try:
         parsed = spec.params.model_validate(raw)
-    except ValidationError:
+    except Exception:  # ValidationError와 사용자 검증기가 낸 다른 예외(TypeError 등)
         return ToolCall(name, args, "도구 입력이 올바르지 않습니다.", True)
     try:
         out = spec.handler(parsed)
         return ToolCall(name, args, out if isinstance(out, str) else json.dumps(out, ensure_ascii=False))
+    except FATAL:  # 키·비용 문제는 모델에 넘기지 않고 멈춘다
+        raise
     except Exception as exc:  # 도구 오류는 모델에 알리되 내부 내용은 숨긴다
         return ToolCall(name, args, f"도구 실행에 실패했습니다({type(exc).__name__}).", True)
 
@@ -154,21 +160,61 @@ def _status_error(exc: anthropic.APIStatusError, key: str) -> LLMError:
     return BadRequestError(f"요청이 거절됐습니다({status}). 모델 이름과 요청 내용을 확인하세요. {detail}".strip())
 
 
-def _not_connected(exc: BaseException) -> bool:
-    """서버에 닿기 전에 실패했는지(과금 가능성 없음)."""
-    return isinstance(exc.__cause__, (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout))
-
-
-def _convert(exc: Exception, key: str) -> tuple[LLMError, bool]:
-    """(한국어 오류, 과금되지 않은 것이 확실한지)."""
+def _convert(exc: Exception, key: str) -> LLMError:
     if isinstance(exc, LLMError):
-        return exc, False
+        return exc
     if isinstance(exc, anthropic.APIStatusError):
-        return _status_error(exc, key), exc.status_code >= 400
+        return _status_error(exc, key)
     if isinstance(exc, (anthropic.APIConnectionError, httpx2.HTTPError)):
-        return (NetworkError("네트워크 오류로 Claude에 연결하지 못했거나 응답이 끊겼습니다. 인터넷 연결을 확인하고 다시 실행하세요."),
-                isinstance(exc, anthropic.APIConnectionError) and _not_connected(exc))
-    return InvalidResponseError(f"Claude 응답을 해석하지 못했습니다({type(exc).__name__}). 다시 실행하세요."), False
+        return NetworkError("네트워크 오류로 Claude에 연결하지 못했거나 응답이 끊겼습니다. 인터넷 연결을 확인하고 다시 실행하세요.")
+    return InvalidResponseError(f"Claude 응답을 해석하지 못했습니다({type(exc).__name__}). 다시 실행하세요.")
+
+
+class _Attempts:
+    """SDK 미들웨어: HTTP 시도 하나하나를 보고 과금됐을 수 있는 시도를 센다.
+
+    연결 자체가 안 됐거나 오류 상태를 받은 시도는 무료, 보낸 뒤 응답을 못 받은 시도(시간초과·끊김·게이트웨이 시간초과)는
+    모호한 시도다. 모호한 시도 뒤에 다시 보내려면 예약을 worst만큼 늘리고, 상한을 넘으면 보내지 않는다.
+    """
+
+    def __init__(self, ledger: Ledger, model: str, worst: float):
+        self.ledger, self.model, self.worst = ledger, model, worst
+        self.call_id = ledger.reserve(model, worst)
+        self.ambiguous = 0
+        self.answered = False
+        self.started = time.perf_counter()
+
+    def __call__(self, request, call_next):
+        if self.ambiguous:
+            self.ledger.reserve(self.model, self.worst * (self.ambiguous + 1), self.call_id)
+        try:
+            response = call_next(request)
+        except Exception as exc:
+            if not isinstance(exc.__cause__, (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)):
+                self.ambiguous += 1
+            raise
+        status = response.status_code
+        if status < 400:
+            self.answered = True
+        elif status in (408, 499, 502, 504) or 520 <= status <= 527:  # 게이트웨이가 포기했을 뿐 처리됐을 수 있다
+            self.ambiguous += 1
+        return response
+
+    def fail(self, err: LLMError) -> None:
+        """실패 정산: 모호한 시도와, 200을 받았지만 사용량을 모르는 시도를 최악값으로 센다."""
+        charged = self.worst * (self.ambiguous + self.answered)
+        self.ledger.settle(self.call_id, charged, model=self.model, error=type(err).__name__,
+                           ambiguous_attempts=self.ambiguous)
+        if charged:
+            err.usage = Usage(cost_usd=charged)
+
+    def succeed(self, usage: Usage, stop: str | None) -> Usage:
+        usage = replace(usage, cost_usd=usage.cost_usd + self.worst * self.ambiguous)
+        self.ledger.settle(self.call_id, usage.cost_usd, model=self.model, stop_reason=stop,
+                           input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                           cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
+                           latency_ms=usage.latency_ms, ambiguous_attempts=self.ambiguous)
+        return usage
 
 
 def _check_stop(message: Message, usage: Usage, allowed: tuple[str, ...]) -> None:
@@ -216,37 +262,27 @@ class ClaudeClient:
             params["system"] = [{"type": "text", "text": _clean(system), "cache_control": {"type": "ephemeral"}}]
         return params
 
-    def _reserve(self, params: dict) -> tuple[str, float]:
+    def _begin(self, params: dict) -> tuple[_Attempts, anthropic.Anthropic]:
         """최악 비용(UTF-8 바이트 수 ≥ 토큰 수, 전부 캐시 쓰기 단가, 출력 한도까지)을 예약한다."""
         size = len(json.dumps(params, ensure_ascii=False, default=lambda o: o.model_dump(mode="json")).encode("utf-8"))
         worst = cost_of(params["model"], 0, params["max_tokens"], 0, size + PROMPT_OVERHEAD_TOKENS)
-        return self.ledger.reserve(params["model"], worst), worst
-
-    def _fail(self, exc: Exception, call_id: str, worst: float, model: str) -> LLMError:
-        err, free = _convert(exc, self._key)
-        self.ledger.settle(call_id, 0.0 if free else worst, model=model, error=type(err).__name__, uncertain=not free)
-        return err
-
-    def _record(self, call_id: str, model: str, usage: Usage, stop: str | None) -> None:
-        self.ledger.settle(call_id, usage.cost_usd, model=model, stop_reason=stop, input_tokens=usage.input_tokens,
-                           output_tokens=usage.output_tokens, cache_read_tokens=usage.cache_read_tokens,
-                           cache_write_tokens=usage.cache_write_tokens, latency_ms=usage.latency_ms)
+        attempts = _Attempts(self.ledger, params["model"], worst)
+        return attempts, self._sdk.with_options(middleware=[attempts])
 
     def _send(self, params: dict) -> tuple[Message, Usage]:
-        call_id, worst = self._reserve(params)
-        started = time.perf_counter()
+        attempts, sdk = self._begin(params)
         error: LLMError | None = None
         try:
-            message = self._sdk.messages.create(**params)
-            usage = _usage(params["model"], message.usage, started)
+            message = sdk.messages.create(**params)
+            usage = _usage(params["model"], message.usage, attempts.started)
             if not isinstance(message.content, list):
                 raise InvalidResponseError("Claude 응답에 본문이 없습니다. 다시 실행하세요.")
         except Exception as exc:
-            error = self._fail(exc, call_id, worst, params["model"])
+            error = _convert(exc, self._key)
         if error is not None:  # except 밖에서 던져 SDK 예외(헤더에 키가 있음)를 연결하지 않는다
+            attempts.fail(error)
             raise error
-        self._record(call_id, params["model"], usage, message.stop_reason)
-        return message, usage
+        return message, attempts.succeed(usage, message.stop_reason)
 
     def _ask(self, params: dict, parse: Callable[[str], Any]) -> tuple[Any, Usage]:
         """보내고 parse한다. 빈 응답·깨진 JSON이면 한 번만 다시 보낸다."""
@@ -308,7 +344,11 @@ class ClaudeClient:
             results = []
             for block in (b for b in message.content if b.type == "tool_use"):
                 if len(calls) < max_calls:
-                    call = _run_tool(tools, block.name, block.input)
+                    try:
+                        call = _run_tool(tools, block.name, block.input)
+                    except LLMError as exc:
+                        exc.usage = total + (exc.usage or Usage())
+                        raise
                     calls.append(call)
                 else:
                     call = ToolCall(block.name, {}, "도구 호출 한도에 도달했습니다. 지금까지의 결과로 답하세요.", True)
@@ -323,21 +363,21 @@ class ClaudeClient:
     def stream_text(self, system: str, user: str, model: str | None = None, effort: str = "medium") -> Iterator[str]:
         """글자 조각을 차례로 내보낸다. 끝까지 읽어야 정상 종료를 검사한다."""
         params = self._params(system, [{"role": "user", "content": _clean(user)}], model, effort)
-        call_id, worst = self._reserve(params)
-        started = time.perf_counter()
+        attempts, sdk = self._begin(params)
         error: LLMError | None = None
         try:  # 소비자가 중간에 그만두면 예약(최악 비용)이 그대로 남는다
-            with self._sdk.messages.stream(**params) as stream:
+            with sdk.messages.stream(**params) as stream:
                 yield from stream.text_stream
                 message = stream.get_final_message()
-            usage = _usage(params["model"], message.usage, started)
+            usage = _usage(params["model"], message.usage, attempts.started)
             if message.stop_reason is None:
                 raise NetworkError("답변이 중간에 끊겼습니다. 다시 실행하세요.")
         except Exception as exc:
-            error = self._fail(exc, call_id, worst, params["model"])
+            error = _convert(exc, self._key)
         if error is not None:
+            attempts.fail(error)
             raise error
-        self._record(call_id, params["model"], usage, message.stop_reason)
+        usage = attempts.succeed(usage, message.stop_reason)
         _check_stop(message, usage, DONE)
         if not _text(message):
             raise EmptyResponseError("모델이 빈 답변을 돌려줬습니다. 다시 실행하세요.", usage)

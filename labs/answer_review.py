@@ -16,18 +16,36 @@ from llm.client import FATAL, LLMError, Usage, default_model  # noqa: E402
 
 LABS = ROOT / "labs"
 OUT = LABS / "answer_review.html"
+RUNS = ROOT / "runs"
+
+
+def error_label(e: LLMError) -> str:
+    """키·비용처럼 이후에도 못 하는 것은 '미실행', 그 질문만 실패한 것은 '오류'."""
+    return f"{'미실행' if isinstance(e, FATAL) else '오류'}: {e}"
+
+
+def write_report(out: Path, html: str, complete: bool) -> Path:
+    """미실행이 섞인 결과는 이미 있는 보고서를 덮어쓰지 않고 runs/에 저장한다."""
+    if not complete and out.exists():
+        RUNS.mkdir(parents=True, exist_ok=True)
+        print(f"미실행 항목이 있어 {out.name}을 덮어쓰지 않고 runs/에 저장합니다.")
+        out = RUNS / out.name
+    out.write_text(html, encoding="utf-8")
+    return out
 
 
 def collect(questions: list[dict], answer_fn) -> list[dict]:
     """질문마다 답한다. 키·비용처럼 계속 실패할 오류면 나머지는 '미실행'으로 남긴다."""
     rows, stopped = [], ""
     for q in questions:
-        row = {**q, "result": None, "error": stopped}
+        row = {**q, "result": None, "error": stopped, "usage": Usage()}
         if not stopped:
             try:
                 row["result"] = answer_fn(q["question"])
+                row["usage"] = row["result"]["usage"]
             except LLMError as e:
-                row["error"] = f"미실행: {e}" if isinstance(e, FATAL) else str(e)
+                row["usage"] = e.usage or Usage()
+                row["error"] = error_label(e)
                 stopped = row["error"] if isinstance(e, FATAL) else ""
         rows.append(row)
     return rows
@@ -49,6 +67,7 @@ def result_html(r: dict) -> str:
     if r["held"]:
         out.append(f"<p class=\"meta\">보류: {esc(r.get('hold_reason', ''))}</p>")
     out += [f"<p><span class=\"tag\">주의</span>{esc(w)}</p>" for w in r["warnings"]]
+    out += [f"<p class=\"meta\">뺀 문장(없는 조항·쪽): {esc(x)}</p>" for x in r["removed"]]
     out.append(citation_table(r["citations"]))
     if r["rejected"]:
         out.append("<p class=\"meta\">버린 인용</p>" + citation_table(r["rejected"]))
@@ -61,7 +80,7 @@ def result_html(r: dict) -> str:
 
 def build_html(rows: list[dict], model: str) -> str:
     done = [r["result"] for r in rows if r["result"]]
-    usage = sum((r["usage"] for r in done), Usage())
+    usage = sum((r["usage"] for r in rows), Usage())
     body = [f"<h1>실습 6: 답변 검토</h1><p class=\"meta\">모델 {esc(model)} · 임계값 {ans.THRESHOLD:g} · "
             f"실행 {len(done)}/{len(rows)} · 비용 ${usage.cost_usd:.4f}</p>"]
     for r in rows:
@@ -74,14 +93,15 @@ def build_html(rows: list[dict], model: str) -> str:
 def main() -> None:
     qs = json.loads((LABS / "test_questions.json").read_text(encoding="utf-8"))
     rows = collect(qs, ans.answer)
-    OUT.write_text(build_html(rows, default_model()), encoding="utf-8")
+    out = write_report(OUT, build_html(rows, default_model()), all(not r["error"].startswith("미실행") for r in rows))
     for r in rows:
         if r["result"]:
             c = r["result"]["citations"]
-            print(r["id"], "보류" if r["result"]["held"] else f"답변(인용 {sum(x['verified'] for x in c)}/{len(c)} 확인)")
+            print(r["id"], "보류" if r["result"]["held"] else f"답변(인용 {sum(x['verified'] for x in c)}/{len(c)} 확인)",
+                  *r["result"]["warnings"], sep=" ")
         else:
             print(r["id"], r["error"])
-    print("생성:", OUT)
+    print("생성:", out)
 
 
 if __name__ == "__main__":

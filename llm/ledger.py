@@ -19,6 +19,10 @@ MAX_TOTAL_USD = 5.0  # 프로젝트 전체 상한
 RUN_ID = uuid.uuid4().hex[:12]  # 프로세스마다 하나
 
 
+def _valid_cost(usd) -> bool:
+    return isinstance(usd, (int, float)) and not isinstance(usd, bool) and math.isfinite(usd) and usd >= 0
+
+
 class Ledger:
     def __init__(self, path: Path | None = None, run_id: str | None = None,
                  max_run: float = MAX_RUN_USD, max_total: float = MAX_TOTAL_USD):
@@ -45,8 +49,7 @@ class Ledger:
             for line in f:
                 row = json.loads(line)
                 usd = row["cost_usd"]
-                if (row["event"] not in ("reserve", "settle") or isinstance(usd, bool)
-                        or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd < 0):
+                if row["event"] not in ("reserve", "settle") or not _valid_cost(usd):
                     raise ValueError
                 costs[row["id"]] = (row["run_id"], float(usd))
         except (ValueError, KeyError, TypeError):
@@ -55,6 +58,8 @@ class Ledger:
         return costs
 
     def _append(self, f, row: dict) -> None:
+        if not (_valid_cost(row["cost_usd"]) and _valid_cost(row["total_usd"])):
+            raise LedgerError("비용 값이 올바르지 않아 장부에 쓰지 않았습니다(예약한 최악 비용은 그대로 셉니다).")
         row = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "run_id": self.run_id, **row}
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
         f.flush()
@@ -64,10 +69,13 @@ class Ledger:
         with self._locked() as f:
             return sum(c for r, c in self._costs(f).values() if run_id in (None, r))
 
-    def reserve(self, model: str, worst_usd: float) -> str:
-        """상한을 넘지 않을 때만 최악 비용을 예약하고 호출 id를 돌려준다."""
+    def reserve(self, model: str, worst_usd: float, call_id: str | None = None) -> str:
+        """상한을 넘지 않을 때만 최악 비용을 예약하고 호출 id를 돌려준다. call_id를 주면 그 호출의 예약을 새 값으로 늘린다."""
+        if not _valid_cost(worst_usd):
+            raise LedgerError("예약할 비용 값이 올바르지 않아 호출하지 않았습니다.")
         with self._locked() as f:
             costs = self._costs(f)
+            costs.pop(call_id, None)
             total = sum(c for _, c in costs.values())
             run = sum(c for r, c in costs.values() if r == self.run_id)
             for name, spent, cap in (("실행 1회", run, self.max_run), ("프로젝트 전체", total, self.max_total)):
@@ -75,12 +83,14 @@ class Ledger:
                     raise BudgetExceededError(
                         f"Claude 비용 상한({name} ${cap:.2f})에 걸려 호출하지 않았습니다. "
                         f"지금까지 ${spent:.4f}, 이번 호출 최대 예상 ${worst_usd:.4f}입니다.")
-            call_id = uuid.uuid4().hex
+            call_id = call_id or uuid.uuid4().hex
             self._append(f, {"event": "reserve", "id": call_id, "model": model, "cost_usd": worst_usd,
                              "total_usd": total + worst_usd})
             return call_id
 
     def settle(self, call_id: str, cost_usd: float, **detail) -> None:
+        if not _valid_cost(cost_usd):
+            raise LedgerError("비용 값이 올바르지 않아 장부에 쓰지 않았습니다(예약한 최악 비용은 그대로 셉니다).")
         with self._locked() as f:
             costs = self._costs(f)
             costs[call_id] = (self.run_id, cost_usd)

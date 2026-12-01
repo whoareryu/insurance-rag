@@ -7,7 +7,7 @@
 - Claude에 보내는 것은 공개 약관 원문뿐이다. devset·템플릿 질문은 보내지 않는다.
 - 근거 단위는 sample_evidence.read_units(청킹과 무관)를 쓴다. 조항(구역+조) 단위로, 문구가 거의 같은 조항끼리는 묶어
   train/valid를 나눈다(seed 42).
-- devset 유출 검사는 tune 질문과만 한다. holdout 질문은 어떤 명령도 읽지 않는다는 규칙이 우선이다.
+- devset 유출 검사는 tune 질문과만 한다(이 스크립트는 holdout 질문·정답을 쓰지 않는다).
 """
 import argparse
 import json

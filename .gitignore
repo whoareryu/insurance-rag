@@ -14,3 +14,5 @@ chroma_db/
 runs/
 *.sqlite3
 contest/out/
+# 임베딩·리랭크 점수 캐시
+.cache/

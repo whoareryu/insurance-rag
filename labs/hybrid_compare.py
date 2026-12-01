@@ -74,4 +74,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except search.DBNotBuilt as e:
+        sys.exit(str(e))

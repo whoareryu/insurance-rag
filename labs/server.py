@@ -35,7 +35,12 @@ def index():
 
 @app.get("/api/search")
 def api_search(q: str = Query(""), k: int = Query(5, ge=1, le=MAX_K)):
-    return {"query": q, "k": k, "hits": search.vector_search(clean_query(q), k)}
+    q = clean_query(q)
+    try:
+        hits = search.vector_search(q, k)
+    except search.DBNotBuilt as e:
+        raise HTTPException(503, str(e))
+    return {"query": q, "k": k, "hits": hits}
 
 
 @app.get("/api/chunks")

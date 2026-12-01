@@ -45,7 +45,8 @@ def hits_col(title: str, hits: list[dict], unit: str, prev_ids: list[str] | None
 
 def score_chart(items: list[tuple[str, float, bool]]) -> str:
     """질문별 리랭커 1위 logit 막대그래프(SVG). items=(id, score, in_policy)."""
-    w, h, pad_l, pad_b, bw = 640, 240, 40, 28, 40
+    w, h, pad_l, pad_b, bw = 0, 240, 40, 28, 40
+    w = pad_l + 10 + len(items) * (bw + 22)
     lo = min(-6.0, min(s for _, s, _ in items) - 1)
     hi = max(10.0, max(s for _, s, _ in items) + 1)
 
@@ -63,7 +64,7 @@ def score_chart(items: list[tuple[str, float, bool]]) -> str:
         color = "#2563eb" if inp else "#f59e0b"
         parts.append(f"<rect x=\"{x}\" y=\"{top:.1f}\" width=\"{bw}\" height=\"{max(base - top, 1):.1f}\" fill=\"{color}\"/>"
                      f"<text x=\"{x + bw / 2}\" y=\"{h - 12}\" font-size=\"11\" text-anchor=\"middle\" fill=\"currentColor\">{esc(qid)}</text>"
-                     f"<text x=\"{x + bw / 2}\" y=\"{top - 3:.1f}\" font-size=\"10\" text-anchor=\"middle\" fill=\"currentColor\">{s:.1f}</text>")
+                     f"<text x=\"{x + bw / 2}\" y=\"{(top - 3) if s >= 0 else (base + 12):.1f}\" font-size=\"10\" text-anchor=\"middle\" fill=\"currentColor\">{s:.1f}</text>")
     parts.append("</svg>")
     return "".join(parts)
 
@@ -112,4 +113,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except search.DBNotBuilt as e:
+        sys.exit(str(e))

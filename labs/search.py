@@ -81,10 +81,22 @@ def embed(texts: list[str], prefix: str):
                               show_progress_bar=False)
 
 
+class DBNotBuilt(RuntimeError):
+    """벡터 DB(labs/chroma_db)가 없거나 비어 있을 때."""
+
+
+DB_HINT = "벡터 DB가 없습니다. labs/build_db.py를 먼저 실행하세요."
+
+
 @lru_cache(maxsize=1)
 def _collection():
     import chromadb
-    return chromadb.PersistentClient(path=str(DB_PATH)).get_collection(COLLECTION)
+    if not DB_PATH.is_dir():  # PersistentClient가 빈 폴더를 만들지 않도록 먼저 확인
+        raise DBNotBuilt(DB_HINT)
+    try:
+        return chromadb.PersistentClient(path=str(DB_PATH)).get_collection(COLLECTION)
+    except Exception as e:
+        raise DBNotBuilt(DB_HINT) from e
 
 
 def vector_search(query: str, k: int = 5) -> list[dict]:

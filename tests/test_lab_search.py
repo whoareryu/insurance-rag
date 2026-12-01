@@ -46,10 +46,56 @@ def test_chunks_have_null_clause_handled():
 
 
 @pytest.fixture(scope="module")
-def db_ready():
+def db_ready(tmp_path_factory):
+    """임시 폴더에 DB를 만들어 쓴다. 저장소의 labs/chroma_db는 건드리지 않는다."""
     import build_db
-    if not build_db.db_matches_chunks():
-        build_db.build()
+
+    real = search.DB_PATH
+    before = (real.exists(), real.stat().st_mtime if real.exists() else None)
+    mp = pytest.MonkeyPatch()
+    mp.setattr(search, "DB_PATH", tmp_path_factory.mktemp("chroma") / "db")
+    search._collection.cache_clear()
+    build_db.build()
+    yield
+    mp.undo()
+    search._collection.cache_clear()
+    assert (real.exists(), real.stat().st_mtime if real.exists() else None) == before
+
+
+def test_missing_db_gives_clear_error_and_creates_nothing(tmp_path, monkeypatch):
+    missing = tmp_path / "nodb"
+    monkeypatch.setattr(search, "DB_PATH", missing)
+    search._collection.cache_clear()
+    with pytest.raises(search.DBNotBuilt, match="build_db.py"):
+        search.vector_search("파노라마 촬영", 3)
+    assert not missing.exists()
+    search._collection.cache_clear()
+
+
+def test_server_returns_503_when_db_missing(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import server
+
+    missing = tmp_path / "nodb"
+    monkeypatch.setattr(search, "DB_PATH", missing)
+    search._collection.cache_clear()
+    r = TestClient(server.app).get("/api/search", params={"q": "파노라마", "k": 3})
+    assert r.status_code == 503 and "build_db.py" in r.json()["detail"]
+    assert not missing.exists()
+    search._collection.cache_clear()
+
+
+def test_score_chart_fits_viewbox_and_negative_labels():
+    import re
+    import rerank_compare
+
+    items = [(f"t{i:02d}", s, True) for i, s in enumerate([5, -4, 3, 2, 1, 6, 7, 8, 9, -2])]
+    svg = rerank_compare.score_chart(items)
+    width = float(re.search(r'viewBox="0 0 (\d+)', svg).group(1))
+    assert max(float(x) + float(w) for x, w in re.findall(r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', svg)) <= width
+    zero_y = float(re.search(r'<line x1="\d+" x2="\d+" y1="([\d.]+)"', svg).group(1))
+    neg = re.search(r'<text x="[\d.]+" y="([\d.]+)"[^>]*>-4.0</text>', svg)
+    assert float(neg.group(1)) > zero_y  # 음수 막대의 값 라벨은 0선 아래
 
 
 def test_bm25_hits_are_real_matches():

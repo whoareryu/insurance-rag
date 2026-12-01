@@ -10,13 +10,13 @@
 - 실행하지 않은 결과를 문서에 수치로 적으면 실패.
 
 ## 사용자가 정한 것
-- LLM은 Gemini API. 키는 사용자가 `.env`의 `GEMINI_API_KEY`에 직접 입력. (강의의 Claude API를 대체)
+- LLM은 Claude API(강의 지정). 키는 사용자가 `.env`의 `ANTHROPIC_API_KEY`에 직접 입력. (처음 Gemini로 정했다가 2026-12-01 사용자가 변경)
 - 서브에이전트로 구현. 추가 질문 없이 진행.
 
 ## 접근 방식
-1. **Claude API**: 강의 지정. 키가 없어 제외.
+1. **Claude API (사용자 선택)**: 강의 지정 모델, 구조화 출력·tool use·프롬프트 캐시 측정 가능. 사용료가 든다.
 2. **Ollama**: 0원. 한국어 답변·채점 품질과 속도 때문에 제외.
-3. **Gemini API (사용자 선택)**: 구조화 출력·function calling·스트리밍·캐시 토큰 확인 가능. 무료 등급 입력은 제품 개선에 쓰일 수 있으므로 공개 약관, 직접 만든 질문, 가상 계약만 보낸다.
+3. **Gemini API**: 한때 선택했으나 사용자가 Claude로 변경. 어느 제공자든 공개 약관, 직접 만든 질문, 가상 계약만 보낸다.
 
 ## 제가 정한 것
 - 위치 `~/Documents/insurance-rag`, 로컬 git만 사용(원격 없음). Windows `C:\rag`는 `labs/`로 옮긴다. 파일 이름은 강의와 같다.
@@ -24,7 +24,8 @@
 - 평가셋: 청킹과 무관하게 약관 원문에서 seed 고정으로 근거 문장을 뽑아 Claude 서브에이전트가 고객 말투 질문을 작성, tune 70/holdout 30. 채점기는 대회 사이트 규칙을 재현한다.
 - 튜닝은 tune으로만 하고 holdout은 최종 선택 뒤 한 번 본다.
 - passage는 원문 그대로 500자 이하. 특약명·관·조 제목은 색인용 텍스트에만 덧붙인다(제출 passage 밖).
-- 답변 모델 기본값 `gemini-3.8-flash`, 채점 모델 `gemini-3.5-flash-lite`(자기 채점 편향을 줄이려고 분리). 둘 다 `.env`로 변경.
+- 답변 모델과 실습 7 채점은 강의대로 `claude-sonnet-5-5`. 챗봇 평가 채점은 `claude-opus-5-5`(자기 채점 편향을 줄이려고 분리). `.env`의 `CLAUDE_MODEL`/`CLAUDE_JUDGE_MODEL`로 변경.
+- 유료 호출은 usage로 비용을 누적 계산하고, 실행 1회 $2·구현 전체 $5를 넘기면 멈춘다.
 - 챗봇: FastAPI + SQLite + 빌드 없는 HTML/JS, SSE 스트리밍. 고객 계약은 가상 데이터.
 - 기술 선택은 `docs/decisions.md`에 ADR(기준·대안·트레이드오프·면접용 한 줄)로 남긴다.
 

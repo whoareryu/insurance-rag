@@ -3,8 +3,8 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
 
 **Goal:** 강의의 실습 1~7, 대회 검색기, 멀티턴 상담 챗봇을 실행 가능한 하나의 저장소로 만든다.
-**Architecture:** `labs/`는 강의 실습 그대로, `policyrag/`는 대회 검색 패키지, `contest/`는 실행·실험 스크립트, `llm/`은 Gemini 래퍼, `chatbot/`은 policyrag를 도구로 쓰는 웹 서비스.
-**Tech Stack:** Python 3.11, uv, pymupdf4llm, Docling, MarkItDown, ChromaDB, sentence-transformers, rank_bm25, kiwipiepy, google-genai, FastAPI, SQLite, pytest
+**Architecture:** `labs/`는 강의 실습 그대로, `policyrag/`는 대회 검색 패키지, `contest/`는 실행·실험 스크립트, `llm/`은 Claude 래퍼, `chatbot/`은 policyrag를 도구로 쓰는 웹 서비스.
+**Tech Stack:** Python 3.11, uv, pymupdf4llm, Docling, MarkItDown, ChromaDB, sentence-transformers, rank_bm25, kiwipiepy, anthropic, FastAPI, SQLite, pytest
 **Spec:** docs/superpowers/specs/2026-12-01-insurance-rag-design.md (필요하면 읽을 것)
 
 ## Global Constraints
@@ -16,13 +16,14 @@
 - 실습은 CPU, OCR·VLM 없음. seed 42. 대회는 MPS 허용(없으면 CPU).
 - 생성 HTML은 단일 파일(외부 CDN 없음)이고 모든 동적 문자열을 escape한다. UI·문서·주석은 한국어, 식별자는 영어.
 - 실행하지 않은 수치를 문서에 쓰지 않는다. 키가 없어 못 한 것은 "미실행"으로 적는다.
+- 유료 Claude 호출: usage×단가(입력/출력 $/1M: claude-sonnet-5-5 2/10, claude-opus-5-5 4/20)로 누적 비용을 기록하고 실행 1회 $2, 전체 $5 상한. 공개 약관·직접 만든 질문·가상 계약만 보낸다.
 - Git 원격 추가·push 금지. 커밋 메시지 끝에 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - 긴 실행(모델 다운로드 등)은 background로 돌리고 기다린다.
 
 ## Review Focus
 - `.env`가 비었거나 키가 잘못됨 → 스택트레이스가 아니라 안내 메시지, 챗봇 화면은 뜬다.
 - 조항이 쪽 경계를 넘거나 500자를 넘음 → 문장이 유실되지 않고 조항명·시작 쪽이 유지된다.
-- Gemini가 429/503/깨진 JSON/빈 응답을 반환 → 제한된 재시도 뒤 구조화된 오류.
+- Claude가 429/529/깨진 JSON/빈 응답/refusal/max_tokens를 반환 → 제한된 재시도 뒤 구조화된 오류.
 - 모델이 없는 조항·쪽·quote를 인용 → 코드가 제거하고 유효 인용이 없으면 보류.
 - 약관/상담사 입력에 지시문이나 HTML이 들어 있음 → 지시를 따르지 않고 화면에서 실행되지 않는다.
 
@@ -63,12 +64,12 @@
 - [ ] Step 6: validate 구현(id 누락·중복, contexts 1~5개, 빈 passage, 500자 초과, 3MB 초과 각각 오류 문자열)·테스트. baseline 제출물을 검사하고 devset tune으로 baseline 방식 점수를 잰다.
 - [ ] Step 7: 커밋.
 
-### Task 4: Gemini 래퍼 + 실습 6·7
+### Task 4: Claude 래퍼 + 실습 6·7
 **Files:** Create `llm/__init__.py`, `llm/client.py`, `labs/answer.py`, `labs/answer_review.py`, `labs/evaluate.py`, `labs/eval_set.json`, `tests/test_llm_client.py`, `tests/test_answer.py`
-**Interfaces — Consumes:** labs/search.py retrieve. **Produces:** `llm.client.GeminiClient(api_key=None, model=None, transport=None)`; `.generate_json(system, user, schema: type[BaseModel], model=None)->tuple[BaseModel, Usage]`; `.generate_text(system,user)->tuple[str,Usage]`; `.run_tools(system, user, tools: dict[str, ToolSpec], max_calls=4)->ToolRun(calls, final_text, usage)`; `.stream_text(system,user)->Iterator[str]`; `Usage(input_tokens, output_tokens, cached_tokens, latency_ms)`; 예외 `MissingKeyError`, `LLMError`. `labs.answer.answer(question)->dict`(answer,citations,retrieved).
+**Interfaces — Consumes:** labs/search.py retrieve. **Produces:** `llm.client.ClaudeClient(api_key=None, model=None, http_client=None)`; `.generate_json(system, user, schema: type[BaseModel], model=None, effort="medium")->tuple[BaseModel, Usage]`; `.generate_text(system,user)->tuple[str,Usage]`; `.run_tools(system, user, tools: dict[str, ToolSpec], max_calls=4)->ToolRun(calls, final_text, usage)`; `.stream_text(system,user)->Iterator[str]`; `Usage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, cost_usd)`; 예외 `MissingKeyError`, `LLMError`. `labs.answer.answer(question)->dict`(answer,citations,retrieved).
 
-- [ ] Step 1: 테스트(fake transport): 키 없음 → MissingKeyError에 ".env" 안내; 429·503은 최대 3회 지수 대기 재시도 후 성공/실패 LLMError; 깨진 JSON 1회 재요청 후 LLMError; usage의 cached_tokens 파싱; 400·403은 재시도 안 함; 예외 문자열에 키가 없다.
-- [ ] Step 2: google-genai의 현재 공식 문서/설치된 SDK 시그니처를 확인해 구현. 기본 모델 gemini-3.8-flash, 채점 gemini-3.5-flash-lite, .env `GEMINI_MODEL`/`GEMINI_JUDGE_MODEL`이 우선.
+- [ ] Step 1: 테스트(fake transport): 키 없음 → MissingKeyError에 ".env" 안내; 429·5xx는 SDK max_retries=3에 맡기고 소진되면 LLMError; stop_reason refusal/max_tokens는 LLMError; 깨진 JSON 1회 재요청 후 LLMError; usage의 cache_read/cache_creation 토큰과 비용 계산; 400·401·403은 재시도 안 함; 예외 문자열에 키가 없다.
+- [ ] Step 2: 구현 전 claude-api 스킬(Skill 도구)을 읽고 설치된 anthropic SDK에 맞춘다. 구조화 출력은 messages.parse/output_config.format, 도구는 tool_choice auto + strict, 고정 system은 cache_control ephemeral, effort는 output_config. temperature·prefill·강제 tool_choice·thinking disabled를 보내지 않는다(400). 기본 모델 claude-sonnet-5-5, 챗봇 평가 채점 claude-opus-5-5, .env `CLAUDE_MODEL`/`CLAUDE_JUDGE_MODEL`이 우선. 도구 루프에서는 응답 content를 그대로 되돌린다.
 - [ ] Step 3: 테스트: 남은 청크가 없으면 LLM 호출 없이 '약관에서 찾을 수 없습니다.' + []; quote가 청크에 없으면 verified False; 범위 밖 번호 인용 제거; 프롬프트에 강의 RULES 5가지가 모두 있고 청크가 [n] p.쪽 조항으로 들어간다.
 - [ ] Step 4: answer.py(threshold -3 기본, rerank 분포를 근거로 조정), answer_review.py → answer_review.html.
 - [ ] Step 5: eval_set.json(정답 쪽은 PDF에서 확인), evaluate.py(Recall@5, MRR, judge 0·1·2 + 이유, 보류 확인) → eval_report.html. 검색 평가는 키 없이도 실행·보고; 키 없으면 judge는 "미실행" 표시. 키가 있으면 전체 실행하고 발견된 문제를 answer.py에 반영한다.

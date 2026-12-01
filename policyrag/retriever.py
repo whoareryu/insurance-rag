@@ -5,7 +5,7 @@
 import json
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import lru_cache
 from math import exp
 
@@ -36,6 +36,12 @@ class RetrieverConfig:
     pool: int = 20              # 리랭킹 후보 수
     rider_aware: bool = False
     dedup: bool = False
+    rerankers: tuple[str, ...] = (index.RERANKER,)   # 둘 이상이면 logit 평균
+    fp16: bool = False          # 리랭커를 반정밀도로(MPS)
+    window: int = 0             # 0보다 크면 조항 청크의 passage를 앞뒤 원문으로 이 길이까지 채운다
+    rerank_window: bool = False  # 리랭커에 채운 passage를 보여 준다
+    window_side: bool = False   # 앞뒤 이웃 청크 가운데 점수가 높은 쪽부터 창을 채운다
+    skip_contained: bool = False  # 앞선 passage에 본문이 통째로 들어 있는 청크는 뒤로 보낸다
 
     @classmethod
     def default(cls) -> "RetrieverConfig":
@@ -43,6 +49,13 @@ class RetrieverConfig:
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str) -> "RetrieverConfig":
+        raw = json.loads(text)
+        if "rerankers" in raw:
+            raw["rerankers"] = tuple(raw["rerankers"])
+        return cls(**raw)
 
 
 @dataclass(frozen=True)
@@ -117,6 +130,15 @@ def dedup(chunks: list[Chunk], riders: list[str]) -> list[Chunk]:
     return kept + dropped
 
 
+def skip_contained(ranked: list[tuple[Chunk, float]]) -> list[tuple[Chunk, float]]:
+    """앞선 passage에 본문이 통째로 들어 있는 청크를 맨 뒤로 보낸다(k개를 채울 때만 쓰임)."""
+    kept: list[tuple[Chunk, float]] = []
+    dropped: list[tuple[Chunk, float]] = []
+    for c, s in ranked:
+        (dropped if any(c.body in k.text for k, _ in kept) else kept).append((c, s))
+    return kept + dropped
+
+
 # ---------- 조항 이름 ----------
 CLAUSE_NO = re.compile(r"^제?(\d+)조(?:의(\d+))?(?!\d)")
 
@@ -145,7 +167,7 @@ class PolicyRetriever:
         self.use_cache = use_cache   # 리랭커 점수 캐시(문서 임베딩 캐시는 항상 쓴다)
         self._injected = chunks is not None
         if chunks is None:
-            chunks = (build_chunks(index.PDF, cfg.max_chars, cfg.overlap) if cfg.corpus == "clause"
+            chunks = (build_chunks(index.PDF, cfg.max_chars, cfg.overlap, cfg.window) if cfg.corpus == "clause"
                       else index.fixed_chunks(index.PDF, cfg.max_chars, cfg.overlap))
         self.chunks: list[Chunk] = chunks
         self._riders = riders if riders is not None else [s.name for s in load_sections(index.PDF) if s.kind == "rider"]
@@ -171,11 +193,15 @@ class PolicyRetriever:
             cand = list(dict.fromkeys(cand))
         if self.config.rerank:
             kind = "rerank"
-            logits = self._score(query, [self.chunks[i].index_text for i, _ in cand])
+            logits = self._score(query, [self._rerank_text(self.chunks[i]) for i, _ in cand])
             cand = [(i, 1 / (1 + exp(-round(s, LOGIT_DIGITS)))) for (i, _), s in zip(cand, logits)]
         boost = [RIDER_BOOST[kind] if self.chunks[i].rider in riders else 0.0 for i, _ in cand]
         order = sorted(range(len(cand)), key=lambda j: (-(cand[j][1] + boost[j]), j))  # 동점은 1단계 순위
         ranked = [(self.chunks[cand[j][0]], cand[j][1]) for j in order]
+        if self.config.window_side and self.config.window:
+            ranked = self._fill_sides(cand, ranked)
+        if self.config.skip_contained:
+            ranked = skip_contained(ranked)
         if self.config.dedup:
             scores = {c.id: s for c, s in ranked}
             ranked = [(c, scores[c.id]) for c in dedup([c for c, _ in ranked], riders)]
@@ -192,6 +218,22 @@ class PolicyRetriever:
                 and any(_clause_matches(clause, label) for label in c.clause.split(" / "))]
 
     # --- 내부 ---
+    def _fill_sides(self, cand: list[tuple[int, float]], ranked: list[tuple[Chunk, float]]):
+        """점수가 매겨진 이웃 청크가 있는 쪽의 원문을 먼저 채운 passage로 바꾼다(없거나 같으면 그대로)."""
+        score = {self.chunks[i].id: s for i, s in cand}
+        where = {c.id: n for n, c in enumerate(self.chunks)}
+
+        def near(c: Chunk, step: int) -> float:
+            n = where[c.id] + step
+            return score.get(self.chunks[n].id, 0.0) if 0 <= n < len(self.chunks) else 0.0
+        out = []
+        for c, s in ranked:
+            after, before = near(c, 1), near(c, -1)
+            if after != before:
+                c = replace(c, text=c.text_after if after > before else c.text_before)
+            out.append((c, s))
+        return out
+
     def _resolve(self, rider: str) -> list[str]:
         if normalize(rider) == MAIN_NAME:
             return [MAIN_NAME]
@@ -223,4 +265,11 @@ class PolicyRetriever:
     def _score(self, query: str, texts: list[str]) -> list[float]:
         if self._rerank:
             return self._rerank(query, texts)
-        return index.reranker().score(query, texts, self.use_cache)
+        cfg = self.config
+        each = [index.reranker(name, cfg.fp16).score(query, texts, self.use_cache) for name in cfg.rerankers]
+        return [sum(s) / len(s) for s in zip(*each)]
+
+    def _rerank_text(self, c: Chunk) -> str:
+        if not (self.config.rerank_window and self.config.window):
+            return c.index_text
+        return c.index_text.partition("\n")[0] + "\n" + c.text

@@ -34,6 +34,14 @@ class Chunk:
     rider: str
     gwan: str
     clause: str
+    # window를 썼을 때만: 뒤쪽·앞쪽 원문을 먼저 채운 passage
+    text_after: str = ""
+    text_before: str = ""
+
+    @property
+    def body(self) -> str:
+        """넓히기 전 조항 청크 본문(머리 줄을 뺀 index_text)."""
+        return self.text if self.index_text == self.text else self.index_text.partition("\n")[2]
 
 
 @dataclass
@@ -257,7 +265,35 @@ def _overlap_start(atoms: list[Atom], i: int, j: int, max_chars: int, overlap: i
     return i, tail if len(tail) <= room and len(tail) < len(atoms[i - 1].text) else ""
 
 
-def build_chunks(pdf, max_chars: int = 500, overlap: int = 100) -> list[Chunk]:
+def _widen(atoms: list[Atom], k: int, j: int, limit: int, order: str = "ab") -> tuple[int, int]:
+    """[k, j) 구간을 limit자까지 넓힌다(같은 관 안, 원문 그대로).
+
+    order: ab=뒤·앞 번갈아, a=뒤를 다 채운 다음 앞, b=앞을 다 채운 다음 뒤.
+    """
+    def after():
+        nonlocal j
+        ok = j < len(atoms) and _length(atoms[k:j + 1]) <= limit
+        j += ok
+        return ok
+
+    def before():
+        nonlocal k
+        ok = k > 0 and _length(atoms[k - 1:j]) <= limit
+        k -= ok
+        return ok
+
+    if order == "ab":
+        while after() | before():
+            pass
+    else:
+        for step in ((after, before) if order == "a" else (before, after)):
+            while step():
+                pass
+    return k, j
+
+
+def build_chunks(pdf, max_chars: int = 500, overlap: int = 100, window: int = 0) -> list[Chunk]:
+    """window를 주면 text만 앞뒤 원문으로 window자까지 넓힌다(index_text는 그대로 조항 청크)."""
     if not 0 <= overlap < max_chars:
         raise ValueError("overlap은 0 이상 max_chars 미만이어야 합니다")
     lines = load_lines(pdf)
@@ -273,6 +309,12 @@ def build_chunks(pdf, max_chars: int = 500, overlap: int = 100) -> list[Chunk]:
                 clause = " / ".join(names)
                 gwan = " / ".join(dict.fromkeys(a.gwan for a in atoms[i:j] if a.gwan))
                 head = " ".join(x for x in (sec.name, gwan, clause) if x)
-                chunks.append(Chunk(f"k{len(chunks):04d}", text, f"{head}\n{text}", page,
-                                    atoms[j - 1].page_end, sec.name, gwan, clause))
+                index_text, end, sides = f"{head}\n{text}", j, ("", "")
+                if window:
+                    core = i if tail else k      # 앞 문장 조각 대신 앞 원자를 통째로 쓴다
+                    a, end = _widen(atoms, core, j, window)
+                    text, page = _text(atoms[a:end]), atoms[a].page
+                    sides = tuple(_text(atoms[slice(*_widen(atoms, core, j, window, o))]) for o in "ab")
+                chunks.append(Chunk(f"k{len(chunks):04d}", text, index_text, page,
+                                    atoms[end - 1].page_end, sec.name, gwan, clause, *sides))
     return chunks

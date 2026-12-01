@@ -29,7 +29,9 @@ DEVSET = ROOT / "contest" / "devset.json"
 RUNS = ROOT / "contest" / "runs.csv"
 SEED = 42
 FIELDS = ["run_id", "time", "split", "n", "change", "base", "mrr5", "hit1", "hit5", "ms_per_q",
-          "d_mrr", "ci_lo", "ci_hi", "decision", "config", "ranks"]
+          "d_mrr", "ci_lo", "ci_hi", "decision", "config", "ranks",
+          # 합성 valid(contest/synth_eval.py). 앞쪽 열은 tune
+          "v_n", "v_mrr5", "v_hit1", "v_hit5", "v_d_mrr", "v_ci_lo", "v_ci_hi", "v_ranks"]
 
 
 def load_split(split: str) -> list[dict]:

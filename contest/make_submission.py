@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from contest.validate import MAX_CONTEXTS, check, dump  # noqa: E402
+from policyrag.index import ModelMissing  # noqa: E402
 from policyrag.retriever import PolicyRetriever  # noqa: E402
 
 TEMPLATE = ROOT / "data" / "submission_template.json"
@@ -55,10 +56,18 @@ def write(submission: dict, sources: list[list[str]], errors: list[str], out_dir
     return digest
 
 
+def load_template() -> list[dict]:
+    return json.loads(TEMPLATE.read_text(encoding="utf-8"))["results"]
+
+
 def main() -> int:
     t0 = time.time()
-    template = json.loads(TEMPLATE.read_text(encoding="utf-8"))["results"]
-    submission, sources, errors = build(template, PolicyRetriever(use_cache=False))
+    template = load_template()
+    try:  # 가중치가 없으면 다른 모델로 바꾸지 않고 멈춘다
+        submission, sources, errors = build(template, PolicyRetriever(use_cache=False))
+    except ModelMissing as e:
+        print(e)
+        return 1
     digest = write(submission, sources, errors)
     print(f"질문 {len(template)}개 · 형식 검사 {'통과' if not errors else errors} · {time.time() - t0:.0f}초")
     print(f"SHA256 {digest}")

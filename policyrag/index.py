@@ -24,6 +24,10 @@ CACHE = ROOT / ".cache"
 E5 = "intfloat/multilingual-e5-small"
 BGE_M3 = "BAAI/bge-m3"
 RERANKER = "BAAI/bge-reranker-v2-m3"
+QWEN_RERANKER = "Qwen/Qwen3-Reranker-0.6B"
+KO_RERANKER = "Dongjin-kr/ko-reranker"
+MODELS = CACHE / "models"                       # 우리가 학습한 가중치(gitignore). 이름은 "local/<폴더>"
+LOCAL = "local/"
 PREFIX = {E5: {"query": "query: ", "passage": "passage: "}}  # bge-m3는 접두어를 쓰지 않는다
 BATCH = 16
 RERANK_MAX_TOKENS = 1024
@@ -79,7 +83,10 @@ def cached_embeddings(texts: list[str], meta: dict, encode, cache_dir: Path = CA
 
 
 class ScoreCache:
-    """(모델, 질문, 후보 글 전체) → 리랭커 점수. 배치 구성이 같을 때만 같은 값을 쓰도록 후보 목록 전체를 키로 쓴다."""
+    """(모델, 질문, 글 목록) → 리랭커 점수. 실험에서는 (질문, 글) 쌍마다 저장해 후보 수를 바꿔도 다시 계산하지 않는다.
+
+    배치 구성에 따른 부동소수 잡음이 있을 수 있어 최종 측정·제출은 캐시를 쓰지 않는다.
+    """
 
     def __init__(self, path: Path = CACHE / "rerank.sqlite3"):
         self.path = Path(path)
@@ -95,18 +102,25 @@ class ScoreCache:
         return db
 
     def get(self, key: str) -> list[float] | None:
-        db = self._open()
-        try:
-            row = db.execute("SELECT value FROM score WHERE key = ?", (key,)).fetchone()
-        finally:
-            db.close()
-        return json.loads(row[0]) if row else None
+        return self.get_many([key])[0]
 
     def put(self, key: str, scores: list[float]) -> None:
+        self.put_many({key: scores})
+
+    def get_many(self, keys: list[str]) -> list[list[float] | None]:
+        db = self._open()
+        try:
+            found = [db.execute("SELECT value FROM score WHERE key = ?", (k,)).fetchone() for k in keys]
+        finally:
+            db.close()
+        return [json.loads(r[0]) if r else None for r in found]
+
+    def put_many(self, values: dict[str, list[float]]) -> None:
         db = self._open()
         try:
             with db:
-                db.execute("INSERT OR REPLACE INTO score VALUES (?, ?)", (key, json.dumps(scores)))
+                db.executemany("INSERT OR REPLACE INTO score VALUES (?, ?)",
+                               [(k, json.dumps(v)) for k, v in values.items()])
         finally:
             db.close()
 
@@ -119,12 +133,26 @@ def device() -> str:
 
 
 def local_model(name: str) -> Path:
-    """허깅페이스 캐시의 스냅샷 폴더(쓰는 파일만 받아 두었으므로 config.json으로 찾는다)."""
+    """허깅페이스 캐시의 스냅샷 폴더 또는 학습한 가중치 폴더. 없으면 다른 모델로 바꾸지 않고 멈춘다."""
+    if name.startswith(LOCAL):
+        path = MODELS / name[len(LOCAL):]
+        if not (path / "model.safetensors").exists():
+            raise ModelMissing(f"학습한 가중치가 없습니다: {path}. contest/RUNS.md의 재현 순서대로 "
+                               "contest/train.py를 먼저 실행하세요.")
+        return path
     from huggingface_hub import hf_hub_download
     try:
         return Path(hf_hub_download(name, "config.json", local_files_only=True)).parent
     except Exception as e:
         raise ModelMissing(f"로컬에 모델이 없습니다: {name}. 먼저 내려받으세요(hf download {name}).") from e
+
+
+def revision(name: str, path: Path) -> str:
+    """캐시 키에 쓰는 판 번호. 학습한 가중치는 파일 내용의 해시."""
+    if not name.startswith(LOCAL):
+        return path.name
+    with open(path / "model.safetensors", "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 _LOCK = threading.Lock()  # 한 모델을 여러 스레드가 동시에 돌리지 않게 한다
@@ -136,7 +164,8 @@ class Embedder:
         path = local_model(name)
         self.name = name
         self.model = SentenceTransformer(str(path), device=device(), local_files_only=True)
-        self.meta = {"model": name, "revision": path.name, "device": device(), "dtype": "float32", "batch": BATCH}
+        self.meta = {"model": name, "revision": revision(name, path), "device": device(), "dtype": "float32",
+                     "batch": BATCH}
 
     def encode(self, texts: list[str], kind: str) -> np.ndarray:
         prefix = PREFIX.get(self.name, {}).get(kind, "")
@@ -149,26 +178,73 @@ class Embedder:
 
 
 class Reranker:
-    def __init__(self, name: str = RERANKER):
+    """교차 인코더. fp16은 MPS에서만 쓴다(CPU는 fp32)."""
+
+    def __init__(self, name: str = RERANKER, fp16: bool = False):
+        path = local_model(name)
+        self.fp16 = fp16 and device() != "cpu"
+        self.meta = {"model": name, "revision": revision(name, path), "device": device(),
+                     "dtype": "float16" if self.fp16 else "float32", "batch": BATCH, "max_tokens": RERANK_MAX_TOKENS}
+        self.cache = ScoreCache()
+        self._load(path)
+
+    def _load(self, path: Path) -> None:
         from sentence_transformers import CrossEncoder
         from torch.nn import Identity
-        path = local_model(name)
         self.model = CrossEncoder(str(path), device=device(), activation_fn=Identity(),
                                   max_length=RERANK_MAX_TOKENS, local_files_only=True)
-        self.meta = {"model": name, "revision": path.name, "device": device(), "dtype": "float32",
-                     "batch": BATCH, "max_tokens": RERANK_MAX_TOKENS}
-        self.cache = ScoreCache()
+        if self.fp16:
+            self.model.half()
+
+    def _predict(self, query: str, texts: list[str]) -> list[float]:
+        return [float(s) for s in self.model.predict([(query, t) for t in texts], batch_size=BATCH,
+                                                     show_progress_bar=False)]
 
     def score(self, query: str, texts: list[str], use_cache: bool = True) -> list[float]:
         """원시 logit."""
-        key = ScoreCache.key(self.meta, query, texts) if use_cache else ""
-        if use_cache and (hit := self.cache.get(key)) is not None:
-            return hit
-        with _LOCK:
-            out = [float(s) for s in self.model.predict([(query, t) for t in texts], batch_size=BATCH,
-                                                        show_progress_bar=False)]
-        if use_cache:
-            self.cache.put(key, out)
+        if not use_cache:
+            with _LOCK:
+                return self._predict(query, texts)
+        keys = [ScoreCache.key(self.meta, query, [t]) for t in texts]
+        found = self.cache.get_many(keys)
+        miss = [i for i, f in enumerate(found) if f is None]
+        if miss:
+            with _LOCK:
+                fresh = self._predict(query, [texts[i] for i in miss])
+            self.cache.put_many({keys[i]: [s] for i, s in zip(miss, fresh)})
+            for i, s in zip(miss, fresh):
+                found[i] = [s]
+        return [f[0] for f in found]
+
+
+class QwenReranker(Reranker):
+    """Qwen3-Reranker: 모델 카드의 프롬프트로 yes/no 다음 토큰 logit 차이를 점수로 쓴다."""
+    PREFIX = ("<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct "
+              'provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n')
+    SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    INSTRUCT = "Given a customer question, retrieve the insurance policy passage that answers it"
+
+    def _load(self, path: Path) -> None:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        self.tok = AutoTokenizer.from_pretrained(str(path), padding_side="left", local_files_only=True)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            str(path), dtype=torch.float16 if self.fp16 else torch.float32, local_files_only=True).to(device()).eval()
+        self.ids = [self.tok.convert_tokens_to_ids(w) for w in ("no", "yes")]
+
+    def _predict(self, query: str, texts: list[str]) -> list[float]:
+        import torch
+        order = sorted(range(len(texts)), key=lambda i: -len(texts[i]))
+        out = [0.0] * len(texts)
+        for at in range(0, len(order), BATCH):
+            part = order[at:at + BATCH]
+            body = [f"{self.PREFIX}<Instruct>: {self.INSTRUCT}\n<Query>: {query}\n<Document>: {texts[i]}{self.SUFFIX}"
+                    for i in part]
+            enc = self.tok(body, padding=True, return_tensors="pt").to(device())
+            with torch.no_grad():
+                logits = self.model(**enc, logits_to_keep=1).logits[:, -1, self.ids].float().cpu()
+            for i, (no, yes) in zip(part, logits.tolist()):
+                out[i] = yes - no
         return out
 
 
@@ -177,9 +253,9 @@ def embedder(name: str) -> Embedder:
     return Embedder(name)
 
 
-@lru_cache(maxsize=1)
-def reranker() -> Reranker:
-    return Reranker()
+@lru_cache(maxsize=3)
+def reranker(name: str = RERANKER, fp16: bool = False) -> Reranker:
+    return (QwenReranker if name == QWEN_RERANKER else Reranker)(name, fp16)
 
 
 # ---------- BM25 ----------

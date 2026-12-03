@@ -7,7 +7,9 @@
 - Claude에 보내는 것은 공개 약관 원문뿐이다. devset·템플릿 질문은 보내지 않는다.
 - 근거 단위는 sample_evidence.read_units(청킹과 무관)를 쓴다. 조항(구역+조) 단위로, 문구가 거의 같은 조항끼리는 묶어
   train/valid를 나눈다(seed 42).
-- devset 유출 검사는 tune 질문과만 한다(이 스크립트는 holdout 질문·정답을 쓰지 않는다).
+- devset 유출 검사: 합성 질문이 devset 100문항(tune+holdout) 어느 것과도 2-gram Dice 0.6 이상이면 버린다. devset 질문은
+  프로그램이 비교에만 쓰고 출력·저장·전송하지 않는다(개수 합계만 출력). 정답은 쓰지 않는다.
+- raw_hard.jsonl(contest/synth_hard.py, 헷갈리는 근거의 어려운 질문)도 같은 검사로 함께 넣는다.
 """
 import argparse
 import json
@@ -32,6 +34,9 @@ from policyrag.scoring import bigrams, coverage, normalize  # noqa: E402
 
 OUT = ROOT / "contest" / "synth"
 RAW = OUT / "raw.jsonl"
+RAW_HARD = OUT / "raw_hard.jsonl"
+DEVSET = ROOT / "contest" / "devset.json"
+DEVSET_SIZE = 100
 QUESTIONS = OUT / "questions.jsonl"
 
 SEED = 42
@@ -41,7 +46,7 @@ BATCH = 6                 # 한 번에 보내는 근거 수
 VALID_SHARE = 0.25
 BIG = 60                  # 이보다 큰 동일 문구 묶음은 train에 둔다(valid 하나가 한 주제로 쏠리지 않게)
 GROUP_DICE = 0.7          # 조항끼리 이 이상 같은 문구가 있으면 한 묶음
-DEV_DICE = 0.6            # tune 질문과 이 이상 겹치면 버린다
+DEV_DICE = 0.6            # devset 100문항 어느 질문과든 이 이상 겹치면 버린다
 DUP_DICE = 0.8
 TYPES = ("일상", "특약", "숫자", "조건", "분류표")
 
@@ -231,22 +236,34 @@ def check_question(q: dict, unit: Unit, named: str) -> str | None:
     return None
 
 
+def dev_question_grams(path: Path | None = None) -> list[Counter]:
+    """devset 100문항(tune+holdout) 질문의 2-gram. 온전히 읽지 못하면 멈춘다(내용은 메시지에 넣지 않는다)."""
+    try:
+        rows = json.loads((path or DEVSET).read_text(encoding="utf-8"))
+        grams = [bigrams(r["question"]) for r in rows]
+        ok = len(rows) == DEVSET_SIZE and all(grams)
+    except (OSError, ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise SystemExit("devset 100문항을 온전히 읽을 수 없어 유출 검사를 할 수 없습니다. 멈춥니다.")
+    return grams
+
+
 def build() -> int:
-    from contest.experiment import load_split
     units = read_units(pymupdf.open(PDF))
     tasks = {t.key: t for t in make_tasks()}
-    tune = [bigrams(q["question"]) for q in load_split("tune")]
+    dev = dev_question_grams()
     dropped: Counter = Counter()
     kept, grams = [], []
-    for row in read_jsonl(RAW):
+    for row in read_jsonl(RAW) + read_jsonl(RAW_HARD):
         for q in row["questions"]:
             t = tasks[q["key"]]
             if t.named:
                 q = {**q, "type": "특약"}   # 이름을 넣으라고 한 질문의 유형은 코드가 정한다
             why = check_question(q, t.unit, t.named)
             g = bigrams(q["question"])
-            if not why and any(dice(g, d) >= DEV_DICE for d in tune):
-                why = "tune 질문과 겹침"
+            if not why and any(dice(g, d) >= DEV_DICE for d in dev):
+                why = "devset 질문과 겹침"
             if not why and any(dice(g, d) >= DUP_DICE for d in grams):
                 why = "합성 질문끼리 중복"
             if why:

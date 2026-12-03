@@ -86,3 +86,39 @@ def test_committed_questions_pass_the_checks():
         t = tasks[r["key"]]
         assert r["split"] == t.split and r["gold"][0] == t.unit.text
         assert synth.check_question(r, t.unit, t.named) is None
+
+
+# ---------- devset 100문항 유출 가드 ----------
+def fake_devset(path, last, n=100):
+    other = "자동차 사고가 나면 견인 서비스를 무료로 받을 수 있는지 궁금합니다"
+    rows = [{"id": f"d{i}", "split": "tune", "question": other, "gold": ["x"]} for i in range(n - 1)]
+    path.write_text(json.dumps(rows + [{"id": "d99", "split": "holdout", "question": last, "gold": ["x"]}],
+                               ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("n", [0, 99, 101])
+def test_dev_guard_fails_closed_without_all_100_questions(tmp_path, n):
+    path = tmp_path / "dev.json"
+    if n:
+        fake_devset(path, "질문", n)
+    with pytest.raises(SystemExit, match="devset"):
+        synth.dev_question_grams(path)
+
+
+@needs_pdf
+def test_build_drops_questions_close_to_any_devset_question_including_holdout(tmp_path, monkeypatch, capsys):
+    row = synth.read_jsonl(synth.QUESTIONS)[0]
+    raw = tmp_path / "raw.jsonl"
+    item = {"ref": 1, **{k: row[k] for k in ("key", "type", "question", "answer")}}
+    raw.write_text(json.dumps({"keys": [row["key"]], "questions": [item]}, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = tmp_path / "q.jsonl"
+    monkeypatch.setattr(synth, "RAW", raw)
+    monkeypatch.setattr(synth, "RAW_HARD", tmp_path / "none.jsonl")
+    monkeypatch.setattr(synth, "QUESTIONS", out)
+    monkeypatch.setattr(synth, "DEVSET", fake_devset(tmp_path / "dev.json", row["question"] + "요"))
+    synth.build()
+    assert synth.read_jsonl(out) == [] and row["question"] not in capsys.readouterr().out
+    monkeypatch.setattr(synth, "DEVSET", fake_devset(tmp_path / "dev.json", "전혀 다른 내용의 질문입니다"))
+    synth.build()
+    assert [r["question"] for r in synth.read_jsonl(out)] == [row["question"].strip()]

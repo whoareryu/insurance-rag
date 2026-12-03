@@ -224,3 +224,18 @@ def test_dev100_eval_is_allowed_after_holdout_and_pairs_only_with_dev100_rows(tm
     assert row["d_mrr"] == "+0.0000" and row["decision"] == "기각"
     with pytest.raises(SystemExit, match="dev100"):
         synth_eval.run("c3", "old", "x", {}, False, False, dev100=True)
+
+
+def test_submission_can_write_a_second_candidate_with_its_own_config(monkeypatch):
+    from contest import make_submission
+    got = {}
+    monkeypatch.setattr(make_submission, "load_template", lambda: [])
+    monkeypatch.setattr(make_submission, "PolicyRetriever", lambda config=None, use_cache=True: got.setdefault("cfg", config))
+    monkeypatch.setattr(make_submission, "build", lambda t, r: ({"results": []}, [], []))
+    monkeypatch.setattr(make_submission, "write", lambda s, src, e, out_dir: got.setdefault("out", out_dir) and "h")
+    cfg = RetrieverConfig(pool=7)
+    assert make_submission.main(["--out", "final2", "--config", cfg.to_json()]) == 0
+    assert got["cfg"] == cfg and got["out"] == make_submission.ROOT / "contest" / "out" / "final2"
+    got.clear()
+    assert make_submission.main([]) == 0
+    assert got["cfg"] == RetrieverConfig.default() and got["out"] == make_submission.OUT_DIR

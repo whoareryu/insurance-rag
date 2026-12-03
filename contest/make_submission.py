@@ -1,8 +1,10 @@
 """최종 제출 파일: RetrieverConfig.default()로 contest/out/final/에 submission.json과 submit_check.html을 쓴다.
 
-사용: .venv/bin/python contest/make_submission.py
+사용: .venv/bin/python contest/make_submission.py [--out final2 --config '<RetrieverConfig JSON>']
+     기본은 RetrieverConfig.default()로 contest/out/final/. 2순위 후보는 --out·--config로 따로 쓴다.
 질문은 프로그램이 읽기만 하고 화면에 출력하지 않는다. 로컬 모델만 쓰고 점수 캐시도 쓰지 않는다(매번 새로 계산).
 """
+import argparse
 import hashlib
 import html
 import json
@@ -15,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from contest.validate import MAX_CONTEXTS, check, dump  # noqa: E402
 from policyrag.index import ModelMissing  # noqa: E402
-from policyrag.retriever import PolicyRetriever  # noqa: E402
+from policyrag.retriever import PolicyRetriever, RetrieverConfig  # noqa: E402
 
 TEMPLATE = ROOT / "data" / "submission_template.json"
 OUT_DIR = ROOT / "contest" / "out" / "final"
@@ -60,19 +62,24 @@ def load_template() -> list[dict]:
     return json.loads(TEMPLATE.read_text(encoding="utf-8"))["results"]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--out", default=OUT_DIR.name, help="contest/out/ 아래 폴더 이름")
+    p.add_argument("--config", help="RetrieverConfig JSON(없으면 default)")
+    a = p.parse_args(argv or [])
+    config = RetrieverConfig.from_json(a.config) if a.config else RetrieverConfig.default()
     t0 = time.time()
     template = load_template()
     try:  # 가중치가 없으면 다른 모델로 바꾸지 않고 멈춘다
-        submission, sources, errors = build(template, PolicyRetriever(use_cache=False))
+        submission, sources, errors = build(template, PolicyRetriever(config=config, use_cache=False))
     except ModelMissing as e:
         print(e)
         return 1
-    digest = write(submission, sources, errors)
+    digest = write(submission, sources, errors, OUT_DIR.parent / a.out)
     print(f"질문 {len(template)}개 · 형식 검사 {'통과' if not errors else errors} · {time.time() - t0:.0f}초")
     print(f"SHA256 {digest}")
     return 1 if errors else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

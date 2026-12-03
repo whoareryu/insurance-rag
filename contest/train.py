@@ -1,14 +1,15 @@
 """합성 질문(train)으로 리랭커·임베딩을 미세조정한다(로컬, seed 42). 가중치는 .cache/models/에 둔다.
 
-사용: .venv/bin/python contest/train.py mine                             어려운 오답 채굴(.cache/train/groups_clean.json)
-     .venv/bin/python contest/train.py reranker --out reranker-clean [--epochs 2] [--lr 1e-5]
-     .venv/bin/python contest/train.py dense --out dense-clean [--epochs 2] [--lr 1e-5]
-     .venv/bin/python contest/train.py blend --src reranker-clean --alpha 0.5 --out reranker-clean-a50   기본 가중치와 섞기(WiSE-FT)
+사용: .venv/bin/python contest/train.py mine [--final]                   어려운 오답 채굴(.cache/train/groups_5c[_final].json)
+     .venv/bin/python contest/train.py reranker --out reranker-5c [--epochs 3] [--lr 1e-5]
+     .venv/bin/python contest/train.py dense --out dense-5c [--epochs 3] [--lr 1e-5]
+     .venv/bin/python contest/train.py reranker --final --no-eval --epochs N --out reranker-5c-final   최종(train+valid)
+     .venv/bin/python contest/train.py blend --src reranker-5c --alpha 0.5 --out reranker-5c-a50   기본 가중치와 섞기(WiSE-FT)
 
-- devset(tune·holdout)의 정답이 들어 있는 조항, 그와 같은 문구를 나누는 조항의 합성 질문은 학습에서 뺀다. 정답·오답 청크도
-  그 글과 겹치면 뺀다. holdout 정답은 이 제외 집합을 만들 때만 읽고, 개수 합계 말고는 출력·저장하지 않는다.
-  devset을 읽을 수 없거나 정답을 문서에서 찾지 못하면 학습하지 않고 멈춘다.
-- 조기 종료는 합성 valid로만 한다(그래서 valid는 선택에 쓴 값이다).
+- Task 5c: 대회 질문은 같은 약관의 새 질문이므로 모든 조항을 학습한다(devset 정답 조항 제외 없음). 유출 방지는 합성 질문 단계
+  (synth.build의 devset 100문항 Dice 검사)에서 한다. 이 스크립트는 devset을 읽지 않는다.
+- 선택 단계: 합성 train 질문 전부로 학습하고 합성 valid-unseen으로 epoch을 고른다(조기 종료, valid는 선택에 쓴 값).
+- 최종(--final): train + valid-unseen 전부, 고른 epoch 그대로, 조기 종료 없음(--no-eval 필수).
 - 오답: RRF 상위 50개를 기본 리랭커로 다시 매긴 순서에서, 정답이 아닌 것만. 근거를 0.5 이상 담거나 정답 청크와
   사실상 같은(coverage >= 0.7) 청크는 오답에서 뺀다.
 """
@@ -27,10 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 
-import pymupdf  # noqa: E402
-
 from contest import synth  # noqa: E402
-from contest.sample_evidence import PDF, Unit, is_candidate, read_units  # noqa: E402
 from policyrag import index  # noqa: E402
 from policyrag.chunk import Chunk  # noqa: E402
 from policyrag.retriever import PolicyRetriever, RetrieverConfig  # noqa: E402
@@ -39,73 +37,20 @@ from policyrag.scoring import HIT_THRESHOLD, TOP_K, coverage, evaluate  # noqa: 
 SEED = 42
 MINE = RetrieverConfig(corpus="clause", max_chars=200, overlap=0, window=500, embed_model=index.BGE_M3, hybrid=True,
                        rerank=True, pool=50, fp16=True)
-GROUPS = index.CACHE / "train" / "groups_clean.json"
-DEVSET = ROOT / "contest" / "devset.json"
-DEVSET_SIZE = 100
+GROUPS = index.CACHE / "train" / "groups_5c.json"
+GROUPS_FINAL = index.CACHE / "train" / "groups_5c_final.json"
 NEG_POOL = 15          # 상위 오답 이만큼에서 매 epoch 뽑는다
 NEG = 7                # 질문당 오답 수
 MAX_LEN = 400
 NEG_COVERAGE = 0.5     # 근거를 이 이상 담은 청크는 애매하므로 오답으로 쓰지 않는다
 
 
-# ---------- devset 정답 제외 ----------
-def overlaps(a: str, b: str) -> bool:
-    """어느 쪽이든 상대 글의 0.7 이상을 담으면 겹친다."""
-    return coverage(a, b) >= HIT_THRESHOLD or coverage(b, a) >= HIT_THRESHOLD
-
-
-class Exclusion:
-    """devset 정답과 겹치는 조항 묶음·글. 화면에 내용이 나오지 않도록 repr에도 담지 않는다."""
-
-    def __init__(self, golds: list[str], units: list[Unit]):
-        group = synth.clause_groups(units)
-        self._group, bad = group, set()
-        for g in golds:
-            hit = {group[synth.clause_of(u)] for u in units if overlaps(u.text, g)}
-            if not hit:
-                raise SystemExit("devset 정답을 문서 단위에서 찾지 못해 제외 집합을 만들 수 없습니다. 학습을 멈춥니다.")
-            bad |= hit
-        self._bad = bad
-        self._texts = golds + [u.text for u in units if group[synth.clause_of(u)] in bad]
-        self._memo: dict[str, bool] = {}
-
-    def clause(self, key: tuple[str, str]) -> bool:
-        """모르는 조항도 뺀다."""
-        return key not in self._group or self._group[key] in self._bad
-
-    def text(self, text: str) -> bool:
-        if text not in self._memo:
-            self._memo[text] = any(overlaps(text, t) for t in self._texts)
-        return self._memo[text]
-
-    def chunk(self, c: Chunk) -> bool:
-        return self.text(c.body) or self.text(c.text)
-
-
-def load_exclusion(path: Path | None = None, units: list[Unit] | None = None) -> Exclusion:
-    """devset 전체(tune·holdout)의 정답으로 제외 집합을 만든다. 온전히 읽지 못하면 멈춘다."""
-    try:
-        rows = json.loads((path or DEVSET).read_text(encoding="utf-8"))
-        golds = [g for r in rows for g in r["gold"]]
-        complete = len(rows) == DEVSET_SIZE and all(r["gold"] for r in rows) and all(isinstance(g, str) and g.strip() for g in golds)
-    except (OSError, ValueError, KeyError, TypeError):
-        complete = False
-    if not complete:
-        raise SystemExit("devset 정답을 온전히 읽을 수 없어 학습을 멈춥니다(제외 집합 없이 학습하지 않습니다).")
-    if units is None:
-        units = [u for u in read_units(pymupdf.open(PDF)) if is_candidate(u)]
-    return Exclusion(golds, units)
-
-
 # ---------- 채굴 ----------
-def split_candidates(gold: list[str], rider: str, ranked: list[Chunk], chunks: list[Chunk],
-                     excluded: Exclusion) -> dict | None:
-    """질문 하나의 정답·오답 청크 id. 정답 청크가 없거나 제외 대상이면 None.
+def split_candidates(gold: list[str], rider: str, ranked: list[Chunk], chunks: list[Chunk]) -> dict | None:
+    """질문 하나의 정답·오답 청크 id. 정답 청크나 오답이 없으면 None.
 
     정답은 passage가 근거를 담는 청크 가운데 본문이 근거를 가장 많이 담는 것(차이 0.1 이내)이다.
     """
-    if any(excluded.text(g) for g in gold):
-        return None
     best = {c.id: max(coverage(c.text, g) for g in gold) for c in chunks}
     body = {c.id: max(coverage(c.body, g) for g in gold) for c in chunks}
     hits = [c for c in chunks if best[c.id] >= HIT_THRESHOLD]
@@ -115,45 +60,43 @@ def split_candidates(gold: list[str], rider: str, ranked: list[Chunk], chunks: l
     top = max(body[c.id] for c in pos)
     pos = [c for c in pos if body[c.id] >= top - 0.1]
     neg = [c for c in ranked if best[c.id] < NEG_COVERAGE
-           and not any(coverage(c.body, p.body) >= HIT_THRESHOLD for p in pos) and not excluded.chunk(c)]
-    pos = [c for c in pos if not excluded.chunk(c)]
+           and not any(coverage(c.body, p.body) >= HIT_THRESHOLD for p in pos)]
     if not pos or not neg:
         return None
     return {"pos": [c.id for c in pos], "neg": [c.id for c in neg[:NEG_POOL]]}
 
 
-def mine() -> int:
-    excluded = load_exclusion()
+def training_questions(final: bool) -> list[dict]:
+    """선택 단계는 합성 train 전부, 최종 학습은 train + valid-unseen 전부."""
+    return synth.load("train") + (synth.load("valid") if final else [])
+
+
+def groups_path(final: bool) -> Path:
+    return GROUPS_FINAL if final else GROUPS
+
+
+def mine(final: bool = False) -> int:
     r = PolicyRetriever(MINE)
-    train = synth.load("train")
+    questions = training_questions(final)
     rows = []
-    for q in train:
-        if excluded.clause((q["section"], q["heading"])):
-            continue
+    for q in questions:
         ranked = [h.chunk for h in r.search(q["question"], MINE.pool)]
-        g = split_candidates(q["gold"], q["section"], ranked, r.chunks, excluded)
+        g = split_candidates(q["gold"], q["section"], ranked, r.chunks)
         if g is not None:
             rows.append({"id": q["id"], "question": q["question"], **g})
-    GROUPS.parent.mkdir(parents=True, exist_ok=True)
-    GROUPS.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
-    print(f"합성 질문 묶음: 제외 {len(train) - len(rows)}, 사용 {len(rows)}")
+    path = groups_path(final)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    print(f"합성 질문 {len(questions)}개 중 사용 {len(rows)}(정답·오답 청크를 못 찾아 뺌 {len(questions) - len(rows)}) → {path.name}")
     return 0
 
 
-def load_groups(chunks: list[Chunk]) -> list[dict]:
-    """채굴 결과를 읽고, 제외 대상이 하나라도 섞여 있으면 멈춘다."""
-    if not GROUPS.exists():
-        sys.exit("어려운 오답이 없습니다. 먼저 contest/train.py mine을 실행하세요.")
-    groups = json.loads(GROUPS.read_text(encoding="utf-8"))
-    excluded, by_id = load_exclusion(), {c.id: c for c in chunks}
-    source = {q["id"]: q for q in synth.load("train")}
-    for g in groups:
-        q = source.get(g["id"])
-        if (q is None or excluded.clause((q["section"], q["heading"]))
-                or any(excluded.chunk(by_id[i]) for i in g["pos"] + g["neg"])):
-            sys.exit("학습 데이터에 제외해야 할 글이 있습니다. contest/train.py mine을 다시 실행하세요.")
+def load_groups(path: Path = GROUPS) -> list[dict]:
+    if not path.exists():
+        sys.exit(f"어려운 오답이 없습니다({path.name}). 먼저 contest/train.py mine을 실행하세요.")
+    groups = json.loads(path.read_text(encoding="utf-8"))
     if not groups:
-        sys.exit("제외하고 남은 학습 데이터가 없습니다.")
+        sys.exit("학습 데이터가 없습니다.")
     return groups
 
 
@@ -189,8 +132,8 @@ def finish(out: Path, log: dict) -> None:
     print(json.dumps({k: v for k, v in log.items() if k != "losses"}, ensure_ascii=False))
 
 
-def data_hash() -> str:
-    return hashlib.sha256(synth.QUESTIONS.read_bytes() + GROUPS.read_bytes()).hexdigest()
+def data_hash(path: Path = GROUPS) -> str:
+    return hashlib.sha256(synth.QUESTIONS.read_bytes() + path.read_bytes()).hexdigest()
 
 
 def optimizer_for(model, lr: float):
@@ -208,7 +151,9 @@ def listwise_loss(logits):
 
 
 def train_reranker(out_name: str, epochs: int, lr: float, accum: int = 8, limit: int | None = None,
-                   evaluate_each: bool = True) -> dict:
+                   evaluate_each: bool = True, final: bool = False) -> dict:
+    if final and evaluate_each:
+        sys.exit("최종 학습은 valid도 학습하므로 valid로 조기 종료하지 않습니다(--no-eval).")
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
     seed_all()
@@ -222,13 +167,14 @@ def train_reranker(out_name: str, epochs: int, lr: float, accum: int = 8, limit:
     texts = {c.id: c.index_text for c in r.chunks}
     valid = synth.load("valid")
     cands = {q["id"]: [h.chunk for h in r.search(q["question"], 20)] for q in valid} if evaluate_each else {}
-    groups = load_groups(r.chunks)[:limit]
+    groups = load_groups(groups_path(final))[:limit]
     steps_per_epoch = -(-len(groups) // accum)
     total, opt, step = steps_per_epoch * epochs, optimizer_for(model, lr), 0
     warmup = max(1, total // 10)
     out = index.MODELS / out_name
     log = {"kind": "reranker", "base": index.RERANKER, "epochs": epochs, "lr": lr, "accum": accum, "neg": NEG,
-           "max_len": MAX_LEN, "groups": len(groups), "data_sha256": data_hash(), "losses": [], "valid": []}
+           "max_len": MAX_LEN, "groups": len(groups), "final": final, "data_sha256": data_hash(groups_path(final)),
+           "losses": [], "valid": []}
     best, t0 = -1.0, time.time()
     if evaluate_each:
         best = valid_mrr(model, tok, valid, cands)
@@ -298,7 +244,7 @@ def valid_mrr(model, tok, valid: list[dict], cands: dict[str, list[Chunk]]) -> f
 
 # ---------- 임베딩 ----------
 def train_dense(out_name: str, epochs: int, lr: float, batch: int = 8, n_neg: int = 2, temperature: float = 0.02,
-                limit: int | None = None) -> dict:
+                limit: int | None = None, final: bool = False) -> dict:
     """bge-m3(CLS·정규화) 대조 학습: 배치 안 다른 정답과 어려운 오답이 모두 오답이다."""
     import torch
     from sentence_transformers import SentenceTransformer
@@ -309,14 +255,15 @@ def train_dense(out_name: str, epochs: int, lr: float, batch: int = 8, n_neg: in
     core.get_input_embeddings().weight.requires_grad_(False)
     r = PolicyRetriever(replace(MINE, rerank=False, hybrid=False))
     texts = {c.id: c.index_text for c in r.chunks}
-    groups = load_groups(r.chunks)[:limit]
+    groups = load_groups(groups_path(final))[:limit]
     valid = synth.load("valid")
     ok = {g["question"]: set(g["pos"]) for g in groups}
     total = (len(groups) // batch) * epochs
     opt, step, warmup = optimizer_for(core, lr), 0, max(1, total // 10)
     out = index.MODELS / out_name
     log = {"kind": "dense", "base": index.BGE_M3, "epochs": epochs, "lr": lr, "batch": batch, "neg": n_neg,
-           "temperature": temperature, "groups": len(groups), "data_sha256": data_hash(), "losses": [], "valid": []}
+           "temperature": temperature, "groups": len(groups), "final": final,
+           "data_sha256": data_hash(groups_path(final)), "losses": [], "valid": []}
 
     def embed(items: list[str]):
         enc = tok(items, padding=True, truncation=True, max_length=MAX_LEN, return_tensors="pt").to(dev)
@@ -334,9 +281,10 @@ def train_dense(out_name: str, epochs: int, lr: float, batch: int = 8, n_neg: in
         found = {q["id"]: [r.chunks[i].text for i in o] for q, o in zip(valid, order)}
         return evaluate(found, {q["id"]: q["gold"] for q in valid})["mrr5"]
 
-    t0, best = time.time(), score()
-    log["valid"].append({"epoch": 0, "mrr5": best})
-    print("epoch 0 valid", best, flush=True)
+    t0, best = time.time(), (-1.0 if final else score())   # 최종 학습은 valid로 고르지 않는다
+    if not final:
+        log["valid"].append({"epoch": 0, "mrr5": best})
+        print("epoch 0 valid", best, flush=True)
     core.train()
     for epoch in range(epochs):
         items, running = epoch_items(groups, epoch, n_neg), 0.0
@@ -360,6 +308,11 @@ def train_dense(out_name: str, epochs: int, lr: float, batch: int = 8, n_neg: in
                 log["losses"].append(round(running / 10, 6))
                 print(f"step {step}/{total} loss {running / 10:.4f} {time.time() - t0:.0f}s", flush=True)
                 running = 0.0
+        if final:
+            if epoch + 1 == epochs:
+                log["saved_epoch"] = epochs
+                st.save_pretrained(str(out))
+            continue
         s = score()
         log["valid"].append({"epoch": epoch + 1, "mrr5": s})
         print(f"epoch {epoch + 1} valid {s:.4f} {time.time() - t0:.0f}s", flush=True)
@@ -404,15 +357,16 @@ def main(argv: list[str]) -> int:
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--limit", type=int)
     p.add_argument("--no-eval", action="store_true")
+    p.add_argument("--final", action="store_true", help="train + valid-unseen 전부로(최종 학습)")
     a = p.parse_args(argv)
     if a.cmd == "mine":
-        return mine()
+        return mine(a.final)
     if not a.out:
         p.error("--out이 필요합니다")
     if a.cmd == "reranker":
-        train_reranker(a.out, a.epochs, a.lr, limit=a.limit, evaluate_each=not a.no_eval)
+        train_reranker(a.out, a.epochs, a.lr, limit=a.limit, evaluate_each=not a.no_eval, final=a.final)
     elif a.cmd == "dense":
-        train_dense(a.out, a.epochs, a.lr, limit=a.limit)
+        train_dense(a.out, a.epochs, a.lr, limit=a.limit, final=a.final)
     else:
         return blend(a.src, a.alpha, a.out)
     return 0

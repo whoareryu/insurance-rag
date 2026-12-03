@@ -17,112 +17,54 @@ def make(i, text, rider="주계약"):
     return Chunk(f"k{i}", text, text, 1, 1, rider, "", "")
 
 
-class NoExclusion:
-    def text(self, t): return False
-    def chunk(self, c): return False
-
-
 def test_negatives_exclude_hits_partial_and_near_identical():
     pos = make(0, GOLD + " 다만, 예외가 있습니다.")
     other = make(1, GOLD, "특약가")                       # 다른 구역의 같은 문구: 정답이지 오답이 아니다
     partial = make(2, GOLD[:40])                          # 근거 일부(0.5 이상 담음)
     bad = make(3, "치아 상태를 확인하는 서류를 제출해야 합니다. 병원에서 발급합니다.")
     part2 = make(4, "계약자가 해지하면 해약환급금을 지급합니다.")
-    g = train.split_candidates([GOLD], "주계약", [bad, partial, other, part2], [pos, other, partial, bad, part2], NoExclusion())
+    g = train.split_candidates([GOLD], "주계약", [bad, partial, other, part2], [pos, other, partial, bad, part2])
     assert g["pos"] == ["k0"] and g["neg"] == ["k3", "k4"]
-    assert train.split_candidates(["전혀 없는 근거 문장입니다 abcdef"], "주계약", [bad], [bad], NoExclusion()) is None
+    assert train.split_candidates(["전혀 없는 근거 문장입니다 abcdef"], "주계약", [bad], [bad]) is None
 
 
 def test_positive_is_the_chunk_whose_body_holds_the_evidence():
     core = Chunk("a", GOLD + "\n뒤 이웃 문장입니다.", "머리\n" + GOLD, 1, 1, "주계약", "", "")
     side = Chunk("b", GOLD + "\n뒤 이웃 문장입니다.", "머리\n뒤 이웃 문장입니다.", 1, 1, "주계약", "", "")
     far = make(3, "치아 상태를 확인하는 서류를 병원에서 발급합니다.")
-    g = train.split_candidates([GOLD], "주계약", [side, far], [core, side, far], NoExclusion())
+    g = train.split_candidates([GOLD], "주계약", [side, far], [core, side, far])
     assert g == {"pos": ["a"], "neg": ["k3"]}
 
 
 def test_positive_falls_back_to_other_section():
     other = make(1, GOLD, "특약가")
     far = make(2, "무관한 글입니다")
-    assert train.split_candidates([GOLD], "주계약", [far], [other, far], NoExclusion())["pos"] == ["k1"]
+    assert train.split_candidates([GOLD], "주계약", [far], [other, far])["pos"] == ["k1"]
 
 
-# ---------- devset 정답 제외(가짜 자료) ----------
-def unit(text, section="주계약", heading="제1조"):
-    return Unit(text, 1, 1, section, "main", "para", heading)
+# ---------- 학습 데이터 구성(Task 5c: devset 정답 조항 제외 없음) ----------
+def test_no_devset_exclusion_remains():
+    assert not hasattr(train, "Exclusion") and not hasattr(train, "load_exclusion") and not hasattr(train, "DEVSET")
 
 
-FAR = "치아 상태를 확인하는 서류를 병원에서 발급받아 제출해야 하며 발급 비용은 회사가 부담합니다."
-NEAR = "보험료 납입이 늦어지면 회사는 납입을 최고하고 기한이 지나면 계약을 해지할 수 있습니다."
+def test_selection_uses_all_train_and_final_adds_valid(monkeypatch):
+    monkeypatch.setattr(train.synth, "load", lambda s: [{"id": f"{s}{i}", "split": s} for i in range(3 if s == "train" else 2)])
+    assert [q["id"] for q in train.training_questions(final=False)] == ["train0", "train1", "train2"]
+    assert [q["id"] for q in train.training_questions(final=True)] == ["train0", "train1", "train2", "valid0", "valid1"]
+    assert train.groups_path(False) != train.groups_path(True)
 
 
-def exclusion(golds):
-    return train.Exclusion(golds, [unit(GOLD), unit(NEAR), unit(GOLD.replace("회사는", "당사는"), "특약가", "제7조"),
-                                   unit(FAR, "주계약", "제9조")])
+def test_load_groups_stops_with_a_message(tmp_path):
+    with pytest.raises(SystemExit, match="mine"):
+        train.load_groups(tmp_path / "none.json")
+    (tmp_path / "g.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(SystemExit, match="학습 데이터가 없"):
+        train.load_groups(tmp_path / "g.json")
 
 
-def test_exclusion_covers_the_whole_clause_and_identical_wording_groups():
-    e = exclusion([GOLD])
-    assert e.clause(("주계약", "제1조")) and e.clause(("특약가", "제7조"))   # 같은 문구를 나누는 특약 조항까지
-    assert not e.clause(("주계약", "제9조")) and e.clause(("모르는 구역", "제1조"))
-    assert e.text(GOLD[:40]) and e.text(NEAR) and not e.text(FAR)         # NEAR는 같은 조의 다른 항
-
-
-def test_excluded_text_is_never_a_question_positive_or_negative():
-    e, far, near, other = exclusion([GOLD]), make(1, FAR), make(2, NEAR), make(3, "부담하는 이자는 공시이율로 계산하여 매월 말일에 알려 드립니다.")
-    assert train.split_candidates([GOLD], "주계약", [far], [make(0, GOLD), far], e) is None
-    g = train.split_candidates([FAR], "주계약", [near, make(0, GOLD), other], [far, near, other, make(0, GOLD)], e)
-    assert g == {"pos": ["k1"], "neg": ["k3"]}
-    window = Chunk("w", FAR + "\n" + GOLD, "머리\n" + FAR, 1, 1, "주계약", "", "")   # 창에 devset 정답이 들어옴
-    assert train.split_candidates([FAR], "주계약", [other], [window, other], e) is None
-    assert train.split_candidates([FAR], "주계약", [near], [far, near], e) is None    # 남는 오답이 없음
-
-
-def devset(tmp_path, rows):
-    path = tmp_path / "devset.json"
-    path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
-    return path
-
-
-@pytest.mark.parametrize("rows", [None, "broken", [], [{"gold": [GOLD]}] * 99, [{"gold": []}] * 100, [{"x": 1}] * 100,
-                                  [{"gold": [" "]}] * 100])
-def test_exclusion_fails_closed(tmp_path, monkeypatch, rows):
-    path = tmp_path / "devset.json"
-    if rows == "broken":
-        path.write_text("{", encoding="utf-8")
-    elif rows is not None:
-        devset(tmp_path, rows)
-    monkeypatch.setattr(train, "DEVSET", path)
-    with pytest.raises(SystemExit, match="학습을 멈춥"):
-        train.mine()
-    groups = tmp_path / "groups.json"
-    groups.write_text("[]", encoding="utf-8")
-    monkeypatch.setattr(train, "GROUPS", groups)
-    with pytest.raises(SystemExit, match="학습을 멈춥"):
-        train.load_groups([])
-
-
-def test_exclusion_fails_closed_when_a_gold_is_not_found_and_hides_content(tmp_path):
-    with pytest.raises(SystemExit) as err:
-        train.load_exclusion(devset(tmp_path, [{"gold": ["문서에 없는 비밀 정답 문장 xyz"]}] * 100), [unit(FAR)])
-    assert "비밀" not in str(err.value)
-    e = train.load_exclusion(devset(tmp_path, [{"gold": [GOLD], "split": s} for s in ["tune"] * 70 + ["holdout"] * 30]),
-                             [unit(GOLD), unit(FAR, heading="제9조")])
-    assert e.clause(("주계약", "제1조")) and GOLD[:10] not in repr(e)
-
-
-def test_training_stops_when_groups_contain_excluded_text(tmp_path, monkeypatch):
-    chunks = [make(1, FAR), make(2, NEAR)]
-    groups = tmp_path / "g.json"
-    monkeypatch.setattr(train, "GROUPS", groups)
-    monkeypatch.setattr(train, "load_exclusion", lambda: exclusion([GOLD]))
-    monkeypatch.setattr(train.synth, "load", lambda s: [{"id": "s1", "section": "주계약", "heading": "제9조"}])
-    groups.write_text(json.dumps([{"id": "s1", "question": "q", "pos": ["k1"], "neg": ["k2"]}]), encoding="utf-8")
-    with pytest.raises(SystemExit, match="제외해야 할"):
-        train.load_groups(chunks)
-    monkeypatch.setattr(train, "load_exclusion", lambda: exclusion([FAR]))
-    with pytest.raises(SystemExit, match="제외해야 할"):       # 질문의 조항이 제외 대상
-        train.load_groups(chunks)
+def test_final_training_never_early_stops_on_valid():
+    with pytest.raises(SystemExit, match="valid"):
+        train.train_reranker("x", 1, 1e-5, evaluate_each=True, final=True)
 
 
 def test_epoch_items_are_seeded_and_put_the_positive_first():

@@ -273,7 +273,8 @@ def build() -> int:
             kept.append({"key": q["key"], "question": q["question"].strip(), "type": q["type"], "split": t.split,
                          "gold": [t.unit.text] + ([] if t.named else same_wording(t.unit.text, units)),
                          "answer": q["answer"], "rider": t.unit.section if t.named else None,
-                         "section": t.unit.section, "heading": t.unit.heading, "page": t.unit.page})
+                         "section": t.unit.section, "heading": t.unit.heading, "page": t.unit.page,
+                         "hard": row.get("kind") == "hard"})
     kept.sort(key=lambda r: r["key"])
     for n, r in enumerate(kept):
         r["id"] = f"s{n:04d}"

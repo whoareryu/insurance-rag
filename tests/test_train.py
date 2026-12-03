@@ -185,3 +185,42 @@ def test_built_windows_contain_the_body_verbatim():
     for p, w in zip(plain, wide):
         for text in (w.text, w.text_after, w.text_before):
             assert p.text in text and len(text) <= 500
+
+
+# ---------- dev100(tune+holdout) 평가 ----------
+def test_load_dev100_joins_tune_and_holdout_and_fails_closed(tmp_path, monkeypatch):
+    from contest import experiment
+    rows = [{"id": f"d{i:03d}", "split": "tune" if i < 70 else "holdout", "question": "q", "gold": ["g"]} for i in range(100)]
+    path = tmp_path / "dev.json"
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    monkeypatch.setattr(experiment, "DEVSET", path)
+    got = experiment.load_dev100()
+    assert len(got) == 100 and {q["split"] for q in got} == {"tune", "holdout"}
+    path.write_text(json.dumps(rows[:99]), encoding="utf-8")
+    with pytest.raises(SystemExit, match="100"):
+        experiment.load_dev100()
+
+
+def test_decide_dev100_needs_dev_gain_and_no_valid_harm():
+    assert synth_eval.decide_dev100((0.02, 0.001, 0.04), (-0.01, -0.02, 0.001)) == "채택 조건 충족"
+    assert synth_eval.decide_dev100((0.02, 0.0, 0.04), (0.01, 0.001, 0.02)) == "기각"
+    assert synth_eval.decide_dev100((0.02, 0.001, 0.04), (-0.02, -0.03, -0.001)) == "기각"
+
+
+def test_dev100_eval_is_allowed_after_holdout_and_pairs_only_with_dev100_rows(tmp_path, monkeypatch):
+    path = tmp_path / "runs.csv"
+    synth_eval.append_row(path, {"run_id": "holdout", "split": "holdout"})
+    synth_eval.append_row(path, {"run_id": "old", "split": "tune", "config": RetrieverConfig().to_json(), "ranks": "1 1"})
+    monkeypatch.setattr(synth_eval, "RUNS", path)
+    monkeypatch.setattr(synth_eval, "PolicyRetriever", lambda c, use_cache=True: None)
+    monkeypatch.setattr(synth_eval, "load_dev100", lambda: [{"id": "a"}, {"id": "b"}])
+    monkeypatch.setattr(synth_eval.synth, "load", lambda s: [{"id": "v"}])
+    m = lambda rr: {"mrr5": sum(rr) / len(rr), "hit1": 0.5, "hit5": 1.0, "ms": 1.0, "rr": rr,  # noqa: E731
+                    "ranks": [1 if r == 1 else 2 for r in rr]}
+    monkeypatch.setattr(synth_eval, "measure", lambda s, qs: m([1.0, 0.5] if len(qs) == 2 else [1.0]))
+    row = synth_eval.run("c1", None, "run32", {}, False, False, dev100=True)
+    assert row["split"] == "dev100" and row["n"] == 2 and row["ranks"] == "1 2" and row["v_n"] == 1
+    row = synth_eval.run("c2", "c1", "x", {}, False, False, dev100=True)
+    assert row["d_mrr"] == "+0.0000" and row["decision"] == "기각"
+    with pytest.raises(SystemExit, match="dev100"):
+        synth_eval.run("c3", "old", "x", {}, False, False, dev100=True)

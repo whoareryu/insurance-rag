@@ -38,6 +38,14 @@ def load_split(split: str) -> list[dict]:
     return [q for q in json.loads(DEVSET.read_text(encoding="utf-8")) if q["split"] == split]
 
 
+def load_dev100() -> list[dict]:
+    """tune 70 + holdout 30을 한 세트로(Task 5c 주 평가 세트). 100문항이 아니면 멈춘다."""
+    rows = [q for q in json.loads(DEVSET.read_text(encoding="utf-8")) if q["split"] in ("tune", "holdout")]
+    if len(rows) != 100:
+        raise SystemExit(f"dev100이 100문항이 아닙니다({len(rows)}). 멈춥니다.")
+    return rows
+
+
 def read_rows(path: Path) -> list[dict]:
     if not path.exists():
         return []

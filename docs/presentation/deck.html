@@ -249,10 +249,10 @@ tr.pick td { background: var(--navy); font-weight: 700; }
     <div class="card hl"><div class="t">너무 엄격했던 제외</div><div class="d">비슷한 문구 조항을 연쇄로 묶어 한 묶음이 근거 880개 중 203개가 됐고, 학습 질문의 83%가 빠졌다. 미세조정이 안 된다는 증거가 아니었다.</div></div>
   </div>
   <table>
-    <tr><th>다음 단계로 정한 원칙</th><th>방법</th></tr>
-    <tr><td>학습</td><td>모든 조항의 합성 질문 (자체 문항과 질문 2-gram 유사도 0.6 이상이면 버림)</td></tr>
-    <tr><td>후보 고르기</td><td>자체 문항 100개(학습한 조항, 처음 보는 질문) + 조항을 떼어 둔 검증 391개로 과적합 감시</td></tr>
-    <tr><td>최종 확인</td><td>정한 설정으로 전체 데이터 재학습 → 리더보드 제출로 확인 <span class="tag">GPU 시간 부족으로 이번 제출에는 미적용</span></td></tr>
+    <tr><th>원칙을 바꿔 다시 시도한 것</th><th>결과</th></tr>
+    <tr><td>학습 데이터</td><td>모든 조항으로 넓히고 헷갈리는 조항을 구별하는 어려운 질문 추가 → 합성 질문 1,315개 (자체 문항과 비슷한 질문은 버림)</td></tr>
+    <tr><td>리랭커 미세조정</td><td>학습 완료 · 맥북 GPU(MPS)에서 epoch당 약 19분</td></tr>
+    <tr><td>임베딩 미세조정 · 후보 비교</td><td>고사양 GPU 없이 수 시간이 더 필요해 중단 → <b>검증을 마친 기본 모델(run32)로 확정</b></td></tr>
   </table>
   <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span class="on">트러블슈팅</span><span>정리</span></nav></div>
 </section>
@@ -268,7 +268,8 @@ tr.pick td { background: var(--navy); font-weight: 700; }
     <tr><td>합성 검증</td><td class="n">391</td><td class="n">0.956</td><td class="n">0.923</td><td class="n">0.997</td><td><span class="tag">선택에 사용 · LLM 질문</span></td></tr>
     <tr class="pick"><td>holdout (확정 후 1회)</td><td class="n">30</td><td class="n">0.797</td><td class="n">0.733</td><td class="n">0.900</td><td>가장 편향이 적은 값 · 30문항이라 오차 큼</td></tr>
   </table>
-  <div class="callout"><b>최종 제출본</b> · 미세조정 없는 run32 구성. 전 조항 재학습은 노트북 GPU로 한 번에 수 시간이 걸려 이번 제출에는 넣지 않았다. 자체 100문항 기준 MRR@5는 0.873.</div>
+  <div class="callout"><b>최종 제출본</b> · 미세조정 없는 run32 구성. 고사양 GPU가 없는 리소스 한계로 전 조항 재학습 모델은 끝까지 검증하지 못해, 검증을 마친 기본 모델로 제출했다. 자체 100문항 기준 MRR@5 0.873.</div>
+  <div class="callout" style="margin-top:18px;background:#262626"><b>GPU를 쓰면 더 올릴 수 있다</b> · 미세조정 리랭커는 이미 학습한 조항의 질문에서 tune MRR@5를 +0.096(33문항) 올렸고, 처음 보는 조항에서도 +0.011 [+0.002, +0.020] 올렸다. 대회는 같은 약관의 질문이라 앞쪽 조건에 가깝다. GPU가 있으면 전 조항 학습 → 후보 비교 → 재학습을 빠르게 반복할 수 있어 정확도를 더 높일 수 있다.</div>
   <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span>트러블슈팅</span><span class="on">정리</span></nav></div>
 </section>
 

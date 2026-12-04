@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>류준 · 보험 약관 근거 검색</title>
+<style>
+@page { size: 1600px 900px; margin: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #1c1c1c; --card: #262626; --line: #333; --text: #f2f2f2; --sub: #b9b9b9; --mute: #8a8a8a;
+  --blue: #1f5eff; --blue-soft: #5b8cff; --navy: #16294d; --red: #ff6b6b;
+  --mono: "SF Mono", Menlo, monospace;
+}
+html, body { background: var(--bg); }
+body { font-family: "Apple SD Gothic Neo", "Pretendard", sans-serif; color: var(--text); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.slide { width: 1600px; height: 900px; position: relative; padding: 56px 120px 0; overflow: hidden; page-break-after: always; background: var(--bg); }
+.slide:last-child { page-break-after: auto; }
+.kicker { font-family: var(--mono); font-size: 17px; color: var(--blue-soft); letter-spacing: .02em; }
+.kicker b { color: var(--blue-soft); font-weight: 600; }
+h1 { font-size: 46px; font-weight: 800; letter-spacing: -.02em; margin-top: 14px; }
+h2 { font-size: 26px; font-weight: 700; }
+.foot { position: absolute; left: 120px; right: 120px; bottom: 40px; display: flex; justify-content: space-between; font-size: 15px; color: var(--mute); }
+.foot nav span { margin-left: 22px; }
+.foot nav span.on { color: var(--blue-soft); text-decoration: underline; text-underline-offset: 5px; font-weight: 700; }
+.legend { position: absolute; right: 120px; top: 150px; font-size: 16px; color: var(--sub); }
+.legend i { display: inline-block; width: 13px; height: 13px; vertical-align: -1px; margin: 0 6px 0 16px; }
+/* flow */
+.row-label { font-size: 19px; color: var(--blue-soft); font-weight: 700; margin: 34px 0 14px; }
+.flow { display: flex; align-items: stretch; gap: 0; }
+.flow .box { flex: 1; background: var(--card); min-height: 150px; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 14px; }
+.flow .box.ai { background: var(--blue); }
+.flow .box b { font-size: 27px; font-weight: 800; }
+.flow .box span { font-size: 17px; color: #dcdcdc; margin-top: 10px; line-height: 1.45; }
+.flow .arrow { width: 46px; display: flex; align-items: center; justify-content: center; color: #777; font-size: 30px; }
+.callout { margin-top: 34px; background: var(--navy); border-left: 6px solid var(--blue-soft); padding: 26px 30px; font-size: 22px; line-height: 1.55; }
+.callout b { color: var(--blue-soft); }
+/* cards */
+.grid { display: grid; gap: 22px; margin-top: 40px; }
+.g2 { grid-template-columns: 1fr 1fr; }
+.g3 { grid-template-columns: 1fr 1fr 1fr; }
+.card { background: var(--card); border-left: 6px solid var(--blue-soft); padding: 30px 34px; }
+.card.hl { background: var(--navy); }
+.card .t { font-size: 27px; font-weight: 800; }
+.card .d { font-size: 19px; color: var(--sub); margin-top: 12px; line-height: 1.6; }
+.card .big { font-size: 52px; font-weight: 800; color: var(--blue-soft); letter-spacing: -.02em; }
+.num { display: flex; gap: 28px; align-items: center; }
+.num .c { flex: none; width: 76px; height: 76px; border: 4px solid var(--blue-soft); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 38px; font-weight: 700; color: var(--blue-soft); }
+/* table */
+table { width: 100%; border-collapse: collapse; margin-top: 34px; font-size: 20px; }
+th { text-align: left; color: var(--mute); font-weight: 600; font-size: 17px; padding: 12px 16px; border-bottom: 2px solid #444; }
+td { padding: 15px 16px; border-bottom: 1px solid var(--line); }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+tr.pick td { background: var(--navy); font-weight: 700; }
+.tag { display: inline-block; font-size: 15px; padding: 3px 10px; border-radius: 4px; background: #333; color: var(--sub); }
+.tag.ok { background: var(--blue); color: #fff; }
+.tag.no { background: #3a2626; color: #ffb3b3; }
+.note { font-size: 16px; color: var(--mute); margin-top: 18px; line-height: 1.6; }
+.side { display: grid; grid-template-columns: 1.25fr 1fr; gap: 26px; margin-top: 36px; }
+.panel { background: #232323; padding: 28px 32px; }
+.stack > div { border-left: 5px solid var(--blue-soft); background: var(--card); padding: 20px 26px; margin-bottom: 16px; }
+.stack > div.hl { background: var(--navy); }
+.stack .k { font-size: 16px; color: var(--blue-soft); font-weight: 700; }
+.stack .v { font-size: 20px; margin-top: 8px; line-height: 1.55; }
+.cover { display: flex; flex-direction: column; justify-content: center; height: 760px; }
+.cover .name { font-size: 96px; font-weight: 800; margin-top: 18px; letter-spacing: -.03em; }
+.cover .sub { font-size: 30px; color: var(--sub); margin-top: 6px; }
+.cover .meta { margin-top: 56px; display: flex; gap: 46px; }
+.cover .meta div { font-size: 18px; color: var(--mute); }
+.cover .meta b { display: block; font-size: 30px; color: var(--text); margin-top: 6px; font-weight: 800; }
+</style>
+</head>
+<body>
+
+<!-- 1 표지 -->
+<section class="slide">
+  <div class="cover">
+    <div class="kicker">// 보험 약관 근거 검색 대회 · RAG 검색 평가</div>
+    <div class="name">류준</div>
+    <div class="sub">질문 하나에 약관 원문 근거 5개를 순서대로 찾아 내는 검색기</div>
+    <div class="meta">
+      <div>공식 Baseline<b>MRR@5 0.5321</b></div>
+      <div>최종 구성 · 자체 tune 70<b>MRR@5 0.906</b></div>
+      <div>검색 경로<b>로컬 모델만 · M5 MPS</b></div>
+    </div>
+  </div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><span>INSURANCE-RAG · 2026.12.04</span></div>
+</section>
+
+<!-- 2 과제 -->
+<section class="slide">
+  <div class="kicker">// 01 과제 · 무엇을 맞히는가</div>
+  <h1>질문마다 약관 원문 5개를 순서대로 제출</h1>
+  <div class="grid g3">
+    <div class="card"><div class="big">250</div><div class="t">질문</div><div class="d">한 보험 상품 약관 PDF에 대한 고객 질문. 질문은 열어 보지 않고 제출 스크립트만 읽음</div></div>
+    <div class="card"><div class="big">5 × 500자</div><div class="t">제출 형식</div><div class="d">질문당 passage 5개, 각각 PDF에서 뽑은 원문 그대로 500자 이하, 파일 3MB 이하</div></div>
+    <div class="card hl"><div class="big">MRR@5</div><div class="t">채점</div><div class="d">정답 근거의 글자 2-gram을 70% 이상 담은 passage가 몇 번째에 나오는지. 보조 Hit@1, Hit@5</div></div>
+  </div>
+  <div class="callout"><b>규칙에서 온 제약</b> · 근거를 사람이 고르거나 질문별로 하드코딩 금지 · 근거 자료는 약관 PDF만 · 같은 코드로 재현 가능해야 함 · 이름당 하루 5회 제출</div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span class="on">과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 3 처리 흐름 -->
+<section class="slide">
+  <div class="kicker">// 02 처리 흐름 · 최종 구성(run32)</div>
+  <h1>작게 찾고, 넓게 제출한다</h1>
+  <div class="legend"><i style="background:var(--blue)"></i>AI 모델<i style="background:#3a3a3a"></i>규칙</div>
+  <div class="row-label">색인 — 약관 PDF를 검색 단위로</div>
+  <div class="flow">
+    <div class="box"><b>PDF 파싱</b><span>PyMuPDF · 쪽 머리글·바닥글 제거</span></div><div class="arrow">▶</div>
+    <div class="box"><b>조항 청킹</b><span>조항 경계를 지키며<br>200자 이하 조각</span></div><div class="arrow">▶</div>
+    <div class="box ai"><b>임베딩</b><span>bge-m3 (dense)</span></div><div class="arrow">▶</div>
+    <div class="box"><b>단어 색인</b><span>BM25 · kiwi 형태소</span></div>
+  </div>
+  <div class="row-label">질문마다 — 후보를 모아 다시 매기고 넓혀서 제출</div>
+  <div class="flow">
+    <div class="box"><b>후보 50개</b><span>dense + BM25<br>RRF로 합침</span></div><div class="arrow">▶</div>
+    <div class="box ai"><b>리랭킹</b><span>bge-reranker-v2-m3<br>fp16</span></div><div class="arrow">▶</div>
+    <div class="box"><b>원문 창 500자</b><span>맞은 조각 앞뒤를<br>원문 그대로 채움</span></div><div class="arrow">▶</div>
+    <div class="box"><b>겹침 정리</b><span>앞 passage에 든<br>조각은 뒤로</span></div>
+  </div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span class="on">처리 흐름</span><span>평가 방법</span><span>실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 4 왜 작게/넓게 -->
+<section class="slide">
+  <div class="kicker">// 02 처리 흐름 · 청크 크기</div>
+  <h1>검색 단위와 제출 단위를 나눈 이유</h1>
+  <div class="grid g2">
+    <div class="card"><div class="t">찾을 때는 200자</div><div class="d">조항 하나에 여러 내용이 섞이면 질문과 맞는 문장이 묻힌다. 작게 나눌수록 리랭커가 맞는 조각을 정확히 고른다.</div></div>
+    <div class="card"><div class="t">낼 때는 500자</div><div class="d">채점은 정답 근거를 70% 이상 담아야 맞는다. 맞은 조각 앞뒤 원문을 500자까지 붙여 근거가 잘리지 않게 한다.</div></div>
+  </div>
+  <table>
+    <tr><th>실험 (같은 리랭커)</th><th class="n">tune MRR@5</th><th class="n">합성 valid MRR@5</th><th>판정</th></tr>
+    <tr><td>조항 청크 500자 (run16)</td><td class="n">0.849</td><td class="n">0.927</td><td><span class="tag">기준</span></td></tr>
+    <tr><td>+ 원문 창 500자 (run22)</td><td class="n">0.883</td><td class="n">0.934</td><td><span class="tag ok">valid 유의 개선</span></td></tr>
+    <tr><td>+ 조각 300자 (run23)</td><td class="n">0.876</td><td class="n">0.955</td><td><span class="tag ok">valid 유의 개선</span></td></tr>
+    <tr class="pick"><td>+ 조각 200자 · 겹침 정리 (run32, 최종)</td><td class="n">0.906</td><td class="n">0.956</td><td><span class="tag ok">채택</span></td></tr>
+  </table>
+  <div class="note">run16 대비 run32: valid +0.029 [+0.013, +0.047], tune +0.057 [−0.001, +0.121] (95% 부트스트랩 구간). 200자와 300자는 구분되지 않았다.</div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span class="on">처리 흐름</span><span>평가 방법</span><span>실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 5 평가 원칙 -->
+<section class="slide">
+  <div class="kicker">// 03 평가 방법</div>
+  <h1>평가 원칙 네 가지</h1>
+  <div class="grid g2">
+    <div class="card num"><div class="c">1</div><div><div class="t">고르는 셋과 확인하는 셋 분리</div><div class="d">자체 문항 100개를 tune 70 / holdout 30으로. holdout은 구성을 커밋한 뒤 한 번만</div></div></div>
+    <div class="card num hl"><div class="c">2</div><div><div class="t">구간으로 채택</div><div class="d">질문을 다시 뽑는 부트스트랩(1만 회, seed 42) 95% 구간이 0을 넘을 때만 채택</div></div></div>
+    <div class="card num"><div class="c">3</div><div><div class="t">대회 질문은 보지 않는다</div><div class="d">템플릿 질문을 열거나 튜닝에 쓰지 않고, 질문별 규칙·하드코딩 없음</div></div></div>
+    <div class="card num"><div class="c">4</div><div><div class="t">대회 검색은 로컬 모델만</div><div class="d">맥북 M5 GPU(MPS)에서 질문당 약 0.7초. 같은 환경에서 제출 파일 SHA256 두 번 일치</div></div></div>
+  </div>
+  <div class="note">점수가 내려간 실험도 모두 기록(runs.csv, 40여 회). 비교 횟수가 많아 tune·valid 값은 낙관적이라는 점을 함께 적는다.</div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span class="on">평가 방법</span><span>실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 6 단계별 개선 -->
+<section class="slide">
+  <div class="kicker">// 04 실험 1/3 · 단계별 개선</div>
+  <h1>Baseline 0.527 → 0.906 (자체 tune 70)</h1>
+  <svg width="1360" height="560" viewBox="0 0 1360 560" style="margin-top:30px" font-family="Apple SD Gothic Neo, sans-serif">
+    <g fill="#8a8a8a" font-size="15">
+      <line x1="80" y1="470" x2="1340" y2="470" stroke="#444"/>
+      <text x="64" y="474" text-anchor="end">0.4</text><line x1="80" y1="350" x2="1340" y2="350" stroke="#2c2c2c"/><text x="64" y="354" text-anchor="end">0.6</text>
+      <line x1="80" y1="230" x2="1340" y2="230" stroke="#2c2c2c"/><text x="64" y="234" text-anchor="end">0.8</text>
+      <line x1="80" y1="110" x2="1340" y2="110" stroke="#2c2c2c"/><text x="64" y="114" text-anchor="end">1.0</text>
+    </g>
+    <!-- y = 470 - (v-0.4)*600 -->
+    <g font-size="19" text-anchor="middle">
+      <rect x="120" y="386" width="150" height="84" fill="#3a3a3a"/><text x="195" y="374" fill="#f2f2f2" font-weight="700">0.527</text><text x="195" y="500" fill="#b9b9b9">Baseline</text><text x="195" y="524" fill="#8a8a8a" font-size="15">e5-small · 고정 500자</text>
+      <rect x="370" y="330" width="150" height="140" fill="#3a3a3a"/><text x="445" y="318" fill="#f2f2f2" font-weight="700">0.617</text><text x="445" y="500" fill="#b9b9b9">조항 청킹</text><text x="445" y="524" fill="#8a8a8a" font-size="15">파싱 정리</text>
+      <rect x="620" y="275" width="150" height="195" fill="#2b4ea8"/><text x="695" y="263" fill="#f2f2f2" font-weight="700">0.709</text><text x="695" y="500" fill="#b9b9b9">bge-m3</text><text x="695" y="524" fill="#8a8a8a" font-size="15">+0.092</text>
+      <rect x="870" y="191" width="150" height="279" fill="#1f5eff"/><text x="945" y="179" fill="#f2f2f2" font-weight="700">0.849</text><text x="945" y="500" fill="#b9b9b9">리랭커</text><text x="945" y="524" fill="#8a8a8a" font-size="15">+0.140 (가장 큰 이득)</text>
+      <rect x="1120" y="174" width="150" height="296" fill="#1f5eff"/><text x="1195" y="162" fill="#f2f2f2" font-weight="700">0.906</text><text x="1195" y="500" fill="#b9b9b9">작게 찾고 넓게</text><text x="1195" y="524" fill="#8a8a8a" font-size="15">RRF 50 · 200자 · 창 500</text>
+    </g>
+  </svg>
+  <div class="note" style="margin-top:0">Baseline은 공식 코드를 같은 문항에 돌린 값(공식 README 0.5321). 가장 큰 개선은 모델 교체(임베딩 +0.092, 리랭커 +0.140)였다.</div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span class="on">실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 7 리랭커 비교 -->
+<section class="slide">
+  <div class="kicker">// 04 실험 2/3 · 모델 선택</div>
+  <h1>리랭커는 세 후보 중 bge-reranker-v2-m3</h1>
+  <table>
+    <tr><th>리랭커 (나머지 구성 동일)</th><th class="n">tune MRR@5</th><th class="n">합성 valid MRR@5</th><th class="n">valid 차이 [95% 구간]</th><th>판정</th></tr>
+    <tr class="pick"><td>BAAI/bge-reranker-v2-m3</td><td class="n">0.906</td><td class="n">0.956</td><td class="n">기준</td><td><span class="tag ok">채택</span></td></tr>
+    <tr><td>Dongjin-kr/ko-reranker</td><td class="n">0.929</td><td class="n">0.952</td><td class="n">−0.004 [−0.021, +0.012]</td><td><span class="tag no">기각</span></td></tr>
+    <tr><td>Qwen3-Reranker-0.6B</td><td class="n">0.891</td><td class="n">0.914</td><td class="n">−0.042 [−0.064, −0.021]</td><td><span class="tag no">기각 · 느림</span></td></tr>
+  </table>
+  <div class="side">
+    <div class="stack">
+      <div><div class="k">어떻게 비교했나</div><div class="v">tune 70문항만으로는 차이를 가릴 수 없어, 약관 원문에서 만든 합성 질문 391개(조항이 학습과 겹치지 않음)를 함께 쟀다.</div></div>
+    </div>
+    <div class="stack">
+      <div class="hl"><div class="k">왜 tune이 높은 ko-reranker를 버렸나</div><div class="v">tune은 70문항이라 구간이 넓다. 더 큰 valid에서 나아지지 않으면 채택하지 않는다.</div></div>
+    </div>
+  </div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span class="on">실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 8 합성 데이터 -->
+<section class="slide">
+  <div class="kicker">// 04 실험 3/3 · 학습 데이터</div>
+  <h1>약관 원문으로 학습 질문을 만들었다</h1>
+  <div class="legend"><i style="background:var(--blue)"></i>AI 모델<i style="background:#3a3a3a"></i>규칙</div>
+  <div class="row-label">합성 질문 — 공개 약관 원문만 Claude에 보냄</div>
+  <div class="flow">
+    <div class="box"><b>근거 단위</b><span>항·호·표 행<br>880개</span></div><div class="arrow">▶</div>
+    <div class="box ai"><b>질문 생성</b><span>Claude Sonnet<br>근거당 고객 말투 2개</span></div><div class="arrow">▶</div>
+    <div class="box"><b>코드 검사</b><span>답이 근거에 있는지 · 베끼지 않았는지<br>자체 문항과 비슷하면 버림</span></div><div class="arrow">▶</div>
+    <div class="box ai"><b>어려운 질문</b><span>헷갈리는 특약·조항을<br>구별하는 질문 추가</span></div>
+  </div>
+  <div class="grid g3" style="margin-top:34px">
+    <div class="card"><div class="big">1,706</div><div class="d">합성 질문 (학습 1,315 · 검증 391)</div></div>
+    <div class="card"><div class="big">$2.35</div><div class="d">질문 생성 비용 (Claude API, 실제 사용량 기준)</div></div>
+    <div class="card hl"><div class="big">30개</div><div class="d">무작위로 직접 읽어 품질 확인 · 약 4개가 모호</div></div>
+  </div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span class="on">실험</span><span>트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 9 트러블슈팅 1 -->
+<section class="slide">
+  <div class="kicker">// 05 트러블슈팅 1/2 · 점수가 갑자기 올랐다</div>
+  <h1>미세조정으로 0.906 → 0.974, 그런데 누수였다</h1>
+  <div class="side">
+    <div class="panel">
+      <h2>무슨 일이 있었나</h2>
+      <div class="d" style="font-size:20px;color:var(--sub);line-height:1.7;margin-top:16px">
+        합성 질문으로 리랭커를 미세조정하자 tune MRR이 0.906에서 0.974로 올랐다.<br><br>
+        확인해 보니 학습 질문의 근거와 평가 문항의 정답이 <b style="color:var(--text)">같은 약관 조항</b>이었다. 학습 근거가 겹친 문항 33개에서 +0.096, 학습에 없던 조항의 문항 26개에서는 +0.019였다.
+      </div>
+    </div>
+    <div class="stack">
+      <div><div class="k">처음 판단</div><div class="v">채택하지 않고, 평가 정답 조항과 비슷한 조항을 학습에서 모두 뺐다.</div></div>
+      <div class="hl"><div class="k">결과</div><div class="v">학습 질문이 815개에서 138개로 줄었고, 미세조정은 이득이 없었다.</div></div>
+      <div><div class="k">배운 점</div><div class="v">점수가 갑자기 좋아지면 먼저 학습과 평가가 겹치는지 본다.</div></div>
+    </div>
+  </div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span class="on">트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 10 트러블슈팅 2 -->
+<section class="slide">
+  <div class="kicker">// 05 트러블슈팅 2/2 · 무엇을 막아야 하나</div>
+  <h1>조항이 아니라 질문을 나눠야 했다</h1>
+  <div class="grid g2">
+    <div class="card"><div class="t">대회의 조건</div><div class="d">250문항은 <b style="color:var(--text)">같은 약관</b>에 대한 처음 보는 질문이다. 모든 조항을 학습하는 것은 문제가 아니다. 막아야 할 것은 평가 질문이 학습에 들어가는 것이다.</div></div>
+    <div class="card hl"><div class="t">너무 엄격했던 제외</div><div class="d">비슷한 문구 조항을 연쇄로 묶어 한 묶음이 근거 880개 중 203개가 됐고, 학습 질문의 83%가 빠졌다. 미세조정이 안 된다는 증거가 아니었다.</div></div>
+  </div>
+  <table>
+    <tr><th>바꾼 원칙</th><th>방법</th></tr>
+    <tr><td>학습</td><td>모든 조항의 합성 질문 (자체 문항과 질문 2-gram 유사도 0.6 이상이면 버림)</td></tr>
+    <tr><td>후보 고르기</td><td>자체 문항 100개(학습한 조항, 처음 보는 질문) + 조항을 떼어 둔 검증 391개로 과적합 감시</td></tr>
+    <tr><td>최종 확인</td><td>정한 설정으로 전체 데이터 재학습 → 리더보드 제출로 확인</td></tr>
+  </table>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span class="on">트러블슈팅</span><span>정리</span></nav></div>
+</section>
+
+<!-- 11 결과 -->
+<section class="slide">
+  <div class="kicker">// 06 정리 · 결과</div>
+  <h1>숫자는 어디서 쟀는지와 함께</h1>
+  <table>
+    <tr><th>평가 세트</th><th class="n">문항</th><th class="n">MRR@5</th><th class="n">Hit@1</th><th class="n">Hit@5</th><th>성격</th></tr>
+    <tr><td>공식 Baseline (README)</td><td class="n">250</td><td class="n">0.532</td><td class="n">0.440</td><td class="n">0.680</td><td>대회 문항</td></tr>
+    <tr><td>tune</td><td class="n">70</td><td class="n">0.906</td><td class="n">0.857</td><td class="n">0.971</td><td><span class="tag">구성 선택에 사용 · 낙관적</span></td></tr>
+    <tr><td>합성 검증</td><td class="n">391</td><td class="n">0.956</td><td class="n">0.923</td><td class="n">0.997</td><td><span class="tag">선택에 사용 · LLM 질문</span></td></tr>
+    <tr class="pick"><td>holdout (확정 후 1회)</td><td class="n">30</td><td class="n">0.797</td><td class="n">0.733</td><td class="n">0.900</td><td>가장 편향이 적은 값 · 30문항이라 오차 큼</td></tr>
+  </table>
+  <div class="callout"><b>지금 제출본</b> · 미세조정 없는 run32 구성. 모든 조항으로 다시 학습한 모델은 비교 중이며, 자체 문항에서 기준선을 넘을 때만 제출본을 바꾼다.</div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span>트러블슈팅</span><span class="on">정리</span></nav></div>
+</section>
+
+<!-- 12 배운 점 -->
+<section class="slide">
+  <div class="kicker">// 06 정리 · 배운 점</div>
+  <h1>배운 점 세 가지</h1>
+  <div class="grid g3">
+    <div class="card"><div class="t">모델이 먼저, 단위가 다음</div><div class="d">가장 큰 개선은 임베딩·리랭커 교체였다. 그다음이 검색 단위와 제출 단위를 나눈 것이었다.</div></div>
+    <div class="card hl"><div class="t">급등은 누수부터 의심</div><div class="d">0.97은 학습과 평가가 같은 조항을 본 결과였다. 무엇을 막아야 하는지는 대회 조건에서 정한다.</div></div>
+    <div class="card"><div class="t">적은 문항은 넓게 읽는다</div><div class="d">70문항으로 40번 고르면 점수가 부풀고, 30문항은 오차가 크다. 구간과 확정 후 1회 측정을 같이 적는다.</div></div>
+  </div>
+  <div class="callout"><b>재현</b> · 합성 질문 생성 → 학습 → <span style="font-family:var(--mono)">python contest/make_submission.py</span> · 같은 환경에서 제출 파일 SHA256 동일 · 실험 기록 contest/RUNS.md</div>
+  <div class="foot"><span>RAG 검색 대회 · 류준</span><nav><span>과제</span><span>처리 흐름</span><span>평가 방법</span><span>실험</span><span>트러블슈팅</span><span class="on">정리</span></nav></div>
+</section>
+
+</body>
+</html>
